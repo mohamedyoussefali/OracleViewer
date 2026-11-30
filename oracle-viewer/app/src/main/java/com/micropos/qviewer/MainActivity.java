@@ -204,7 +204,7 @@ public class MainActivity extends Activity {
         row.addView(searchBox, boxParams);
 
         Button scan = new Button(this);
-        scan.setText("مسح");
+        scan.setText("صورة الباركود");
         scan.setAllCaps(false);
         scan.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         scan.setTextColor(Color.WHITE);
