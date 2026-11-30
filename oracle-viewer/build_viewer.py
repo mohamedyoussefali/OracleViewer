@@ -48,14 +48,17 @@ CONFIG = {
 
 ICON_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
 
-# d8 only dexes classes, so the driver's message bundles and charset tables have
-# to be copied into the APK root to stay reachable through the class loader.
-JAR_RESOURCES = (
-    "oracle/jdbc/driver/Messages.properties",
-    "oracle/jdbc/driver/Messages_ar.properties",
-    "oracle/jdbc/defaultConnectionProperties.properties",
-    "oracle/sql/converter_xcharset/lx200b2.glb",
-)
+# d8 only dexes classes, so every other file in the driver jar (message bundles,
+# errorMap.xml and the charset converters) has to be copied into the APK root to
+# stay reachable through the class loader.
+def jar_resources(jar):
+    with zipfile.ZipFile(jar) as source:
+        for name in source.namelist():
+            if name.endswith("/") or name.endswith(".class"):
+                continue
+            if name.startswith("META-INF/"):
+                continue
+            yield name, source.read(name)
 
 NAVY = (10, 37, 64)
 WHITE = (255, 255, 255)
@@ -155,19 +158,17 @@ def compile_dex(cfg):
 
 
 def add_jar_resources(apk, jars):
-    """Copy the driver's .properties/.glb files into the APK root."""
+    """Copy the driver's non-class files into the APK root."""
     added = 0
     with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as target:
         existing = set(target.namelist())
         for jar in jars:
-            with zipfile.ZipFile(jar) as source:
-                names = set(source.namelist())
-                for name in JAR_RESOURCES:
-                    if name in existing or name not in names:
-                        continue
-                    target.writestr(name, source.read(name))
-                    existing.add(name)
-                    added += 1
+            for name, data in jar_resources(jar):
+                if name in existing:
+                    continue
+                target.writestr(name, data)
+                existing.add(name)
+                added += 1
     return added
 
 

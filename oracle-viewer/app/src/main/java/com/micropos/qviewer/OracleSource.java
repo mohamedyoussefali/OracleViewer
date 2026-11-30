@@ -11,8 +11,6 @@ import java.util.Properties;
 /**
  * Read-only reader for the S2026 Oracle schema.
  *
- * The whole app reads through this class once a connection is configured:
- *
  *   ITEMS (ITEM_ID, ITEM_NAME, ITEM_BARCODE, QTY, CV_ID, CV_TYPE)
  *   ITEMS_SIZES (ITEM_ID, IS_SALES1 = selling price)
  *   CUSTOMERS_VENDORS (CV_ID, CV_TYPE, CV_NAME)
@@ -27,8 +25,8 @@ public final class OracleSource {
     private OracleSource() {
     }
 
-    public static String sql(DbConfig cfg, int limit) {
-        String owner = cfg.owner();
+    public static String sql(int limit) {
+        String owner = DbConfig.owner();
         return "SELECT * FROM ("
                 + " SELECT i.ITEM_ID AS CODE,"
                 + " i.ITEM_BARCODE AS BARCODE,"
@@ -47,24 +45,24 @@ public final class OracleSource {
     }
 
     /** Loads every item row; cheap enough for a lookup app (a few thousand rows). */
-    public static List<Item> load(DbConfig cfg) throws Exception {
-        return load(cfg, DEFAULT_LIMIT);
+    public static List<Item> load() throws Exception {
+        return load(DEFAULT_LIMIT);
     }
 
-    public static List<Item> load(DbConfig cfg, int limit) throws Exception {
-        String query = sql(cfg, limit);
+    public static List<Item> load(int limit) throws Exception {
+        String query = sql(limit);
 
         Class.forName("oracle.jdbc.driver.OracleDriver");
 
         Properties props = new Properties();
-        props.setProperty("user", cfg.user.trim());
-        props.setProperty("password", cfg.password);
+        props.setProperty("user", DbConfig.USER);
+        props.setProperty("password", DbConfig.PASSWORD);
         props.setProperty("oracle.net.CONNECT_TIMEOUT", "15000");
         props.setProperty("oracle.jdbc.ReadTimeout", "30000");
         props.setProperty("v$session.program", "ItemLookup");
 
         DriverManager.setLoginTimeout(15);
-        Connection connection = DriverManager.getConnection(cfg.url(), props);
+        Connection connection = DriverManager.getConnection(DbConfig.url(), props);
         try {
             PreparedStatement statement = connection.prepareStatement(query);
             statement.setFetchSize(200);

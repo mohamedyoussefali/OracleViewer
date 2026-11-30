@@ -34,9 +34,9 @@ import java.util.Locale;
  * Read-only item lookup: search by code/barcode, name, supplier, price or
  * quantity, and scan a barcode with the phone camera.
  *
- * Rows come from Oracle (ITEMS + ITEMS_SIZES + CUSTOMERS_VENDORS) as soon as a
- * connection is configured; until then the packaged snapshot of S2026.sql is
- * used so the app still works offline.
+ * Rows always come from the fixed Oracle connection (see {@link DbConfig});
+ * the snapshot packaged from S2026.sql is only shown when the server cannot
+ * be reached, so the app stays usable offline.
  */
 public class MainActivity extends Activity {
 
@@ -57,10 +57,9 @@ public class MainActivity extends Activity {
     private ListView listView;
     private String pendingScanCode;
 
-    private DbConfig config;
-    private String configKey;
     private List<Item> rows = new ArrayList<Item>();
     private boolean live;
+    private boolean loading;
     private String loadError;
     private long lastLoad;
     private int loadToken;
@@ -74,24 +73,17 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
 
-        config = DbConfig.load(this);
-        configKey = config.toString();
         rows = Item.fromSnapshot(this);
 
         setContentView(buildScreen());
         runSearch("");
-        if (config.isComplete()) {
-            reload();
-        }
+        reload();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        DbConfig current = DbConfig.load(this);
-        if (!current.toString().equals(configKey)) {
-            config = current;
-            configKey = current.toString();
+        if (!live && !loading) {
             reload();
         }
     }
@@ -126,34 +118,14 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setBackground(box(NAVY, 0, NAVY));
-        header.setPadding(dp(18), dp(14), dp(14), dp(14));
-
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(18), dp(16), dp(18), dp(16));
 
         TextView title = new TextView(this);
         title.setText("استعلام الأصناف");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        top.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView settings = new TextView(this);
-        settings.setText("الاتصال");
-        settings.setTextColor(Color.WHITE);
-        settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        settings.setGravity(Gravity.CENTER);
-        settings.setPadding(dp(12), dp(7), dp(12), dp(7));
-        settings.setBackground(box(0x1FFFFFFF, dp(16), 0x55FFFFFF));
-        settings.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
-            }
-        });
-        top.addView(settings);
-        header.addView(top);
+        header.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("كود / باركود الصنف  •  الاسم  •  المورد  •  سعر البيع  •  الكمية الآن");
@@ -240,35 +212,30 @@ public class MainActivity extends Activity {
         String count = String.format(Locale.US, "%d نتيجة", found.size());
         if (live) {
             String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(lastLoad));
-            status.setText(count + "  •  أوراكل " + config.describe() + "  •  " + time);
+            status.setText(count + "  •  أوراكل " + DbConfig.describe() + "  •  " + time);
+            status.setTextColor(MUTED);
+        } else if (loading) {
+            status.setText(count + "  •  جارٍ الاتصال بأوراكل " + DbConfig.describe() + " …");
+            status.setTextColor(MUTED);
         } else if (loadError != null) {
             status.setText(count + "  •  تعذر الاتصال: " + loadError + "  •  نسخة محلية");
-        } else if (config.isComplete()) {
-            status.setText(count + "  •  جارٍ الاتصال بأوراكل " + config.describe() + " …");
+            status.setTextColor(0xFFB3261E);
         } else {
-            status.setText(count + "  •  نسخة محلية من S2026.sql  •  اضغط «الاتصال» للربط بأوراكل");
+            status.setText(count + "  •  نسخة محلية من S2026.sql");
+            status.setTextColor(MUTED);
         }
-        status.setTextColor(loadError != null && !live ? 0xFFB3261E : MUTED);
     }
 
     private void reload() {
+        loading = true;
         loadError = null;
-        final DbConfig cfg = config.copy();
         final int token = ++loadToken;
+        runSearch(searchBox.getText().toString());
 
-        if (!cfg.isComplete()) {
-            rows = Item.fromSnapshot(this);
-            live = false;
-            runSearch(searchBox.getText().toString());
-            return;
-        }
-
-        status.setTextColor(MUTED);
-        status.setText("جارٍ الاتصال بأوراكل " + cfg.describe() + " …");
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final List<Item> loaded = OracleSource.load(cfg);
+                    final List<Item> loaded = OracleSource.load();
                     runOnUiThread(new Runnable() {
                         public void run() {
                             if (token != loadToken) {
@@ -276,6 +243,7 @@ public class MainActivity extends Activity {
                             }
                             rows = loaded;
                             live = true;
+                            loading = false;
                             loadError = null;
                             lastLoad = System.currentTimeMillis();
                             runSearch(searchBox.getText().toString());
@@ -288,6 +256,7 @@ public class MainActivity extends Activity {
                                 return;
                             }
                             live = false;
+                            loading = false;
                             loadError = OracleSource.describeError(error);
                             if (rows.isEmpty()) {
                                 rows = Item.fromSnapshot(MainActivity.this);
