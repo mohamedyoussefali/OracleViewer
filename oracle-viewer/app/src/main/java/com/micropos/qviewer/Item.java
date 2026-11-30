@@ -1,5 +1,10 @@
 package com.micropos.qviewer;
 
+import android.content.Context;
+import android.content.res.AssetManager;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -7,19 +12,26 @@ import java.util.Locale;
 /**
  * One item row as the viewer displays it: code/barcode, name, supplier,
  * selling price and the quantity available right now.
+ *
+ * Rows come either from the live Oracle schema (see {@link OracleSource}) or,
+ * before a connection is configured, from the offline snapshot that
+ * tools/make_snapshot.py builds out of S2026.sql.
  */
 public class Item {
 
     public final String code;
+    public final String barcode;
     public final String name;
     public final String supplier;
     public final double price;
     public final double qty;
 
-    public Item(String code, String name, String supplier, double price, double qty) {
-        this.code = code;
-        this.name = name;
-        this.supplier = supplier;
+    public Item(String code, String barcode, String name, String supplier,
+                double price, double qty) {
+        this.code = code == null ? "" : code;
+        this.barcode = barcode == null ? "" : barcode;
+        this.name = name == null ? "" : name;
+        this.supplier = supplier == null ? "" : supplier;
         this.price = price;
         this.qty = qty;
     }
@@ -35,38 +47,25 @@ public class Item {
         return String.format(Locale.US, "%.2f", value);
     }
 
-    /**
-     * Demo rows only. They are replaced by the Oracle query once the
-     * connection details are available: the whole app reads through
-     * {@link #search(String)}.
-     */
-    private static List<Item> sample() {
-        List<Item> rows = new ArrayList<Item>();
-        rows.add(new Item("6221031234567", "شاي العروسة 250 جم", "شركة العروسة", 42.50, 120));
-        rows.add(new Item("6223001931245", "زيت عافية 1 لتر", "عافية مصر", 78.00, 64));
-        rows.add(new Item("6223001654321", "سكر السويس 1 كجم", "شركة السكر المصرية", 29.75, 240));
-        rows.add(new Item("6221009876543", "أرز دله مزة 1 كجم", "مضارب دله", 34.00, 18));
-        rows.add(new Item("6221032345678", "مكرونة الملكة 400 جم", "الملكة للطعام", 12.00, 0));
-        rows.add(new Item("6221055512349", "لبن جهينة 1 لتر", "جهينة", 36.50, 55));
-        rows.add(new Item("6221066612348", "جبنة دومتي 170 جم", "دومتي", 22.25, 87));
-        rows.add(new Item("6221077712347", "مياه نستلة 1.5 لتر", "نستلة مصر", 7.00, 300));
-        rows.add(new Item("6221088812346", "نسكافيه 100 جم", "نستله", 95.00, 12));
-        rows.add(new Item("6221099912345", "شيبسي دوريتوس 150 جم", "دوريتوس", 20.00, 44));
-        rows.add(new Item("6221100012344", "صابون سافانا 4 قطع", "سافانا", 18.50, 70));
-        rows.add(new Item("4006381333931", "كرتونة تمر فاخر 1 كجم", "الوادي للتمور", 145.00, 9));
-        return rows;
+    /** True when the scanned/searched code is this row's item code or barcode. */
+    public boolean matchesCode(String wanted) {
+        return code.equals(wanted) || (barcode.length() > 0 && barcode.equals(wanted));
     }
 
     /**
      * Search across the same five columns that are displayed: code/barcode,
      * name, supplier, price and quantity. An empty term returns everything.
      */
-    public static List<Item> search(String term) {
+    public static List<Item> search(List<Item> rows, String term) {
         String t = term == null ? "" : term.trim().toLowerCase(Locale.US);
         List<Item> result = new ArrayList<Item>();
-        for (Item item : sample()) {
+        if (rows == null) {
+            return result;
+        }
+        for (Item item : rows) {
             if (t.length() == 0
                     || item.code.toLowerCase(Locale.US).contains(t)
+                    || item.barcode.toLowerCase(Locale.US).contains(t)
                     || item.name.toLowerCase(Locale.US).contains(t)
                     || item.supplier.toLowerCase(Locale.US).contains(t)
                     || money(item.price).contains(t)
@@ -77,18 +76,59 @@ public class Item {
         return result;
     }
 
-    /** Used by the scanner: exact match on the barcode first, then contains. */
-    public static Item byCode(String code) {
-        if (code == null) {
+    /** Used by the scanner: exact match on the code, then on the barcode. */
+    public static Item byCode(List<Item> rows, String code) {
+        if (rows == null || code == null) {
             return null;
         }
         String wanted = code.trim();
-        List<Item> items = sample();
-        for (Item item : items) {
-            if (item.code.equals(wanted)) {
+        for (Item item : rows) {
+            if (item.matchesCode(wanted)) {
                 return item;
             }
         }
         return null;
+    }
+
+    /** Offline rows exported from S2026.sql (assets/items.tsv). */
+    public static List<Item> fromSnapshot(Context context) {
+        List<Item> rows = new ArrayList<Item>();
+        AssetManager assets = context.getAssets();
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    assets.open("items.tsv"), "UTF-8"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.trim().length() == 0) {
+                    continue;
+                }
+                String[] parts = line.split("\t", -1);
+                if (parts.length < 6) {
+                    continue;
+                }
+                rows.add(new Item(parts[0], parts[1], parts[2], parts[3],
+                        parseDouble(parts[4]), parseDouble(parts[5])));
+            }
+        } catch (Exception ignored) {
+            // No snapshot packaged: the app just starts empty until Oracle is set up.
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Exception ignored) {
+                    // closing an asset stream cannot fail in a useful way
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static double parseDouble(String value) {
+        try {
+            return Double.parseDouble(value.trim());
+        } catch (Exception e) {
+            return 0d;
+        }
     }
 }

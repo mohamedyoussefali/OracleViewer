@@ -36,8 +36,8 @@ DIST = os.path.join(HERE, "dist")
 APK_NAME = "items-lookup.apk"
 
 CONFIG = {
-    "version_code": 1,
-    "version_name": "1.0",
+    "version_code": 2,
+    "version_name": "1.1",
     "min_sdk": 21,
     "target_sdk": 33,
     "package": "com.micropos.qviewer",
@@ -47,6 +47,15 @@ CONFIG = {
 }
 
 ICON_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+
+# d8 only dexes classes, so the driver's message bundles and charset tables have
+# to be copied into the APK root to stay reachable through the class loader.
+JAR_RESOURCES = (
+    "oracle/jdbc/driver/Messages.properties",
+    "oracle/jdbc/driver/Messages_ar.properties",
+    "oracle/jdbc/defaultConnectionProperties.properties",
+    "oracle/sql/converter_xcharset/lx200b2.glb",
+)
 
 NAVY = (10, 37, 64)
 WHITE = (255, 255, 255)
@@ -145,6 +154,23 @@ def compile_dex(cfg):
     return dex
 
 
+def add_jar_resources(apk, jars):
+    """Copy the driver's .properties/.glb files into the APK root."""
+    added = 0
+    with zipfile.ZipFile(apk, "a", compression=zipfile.ZIP_DEFLATED) as target:
+        existing = set(target.namelist())
+        for jar in jars:
+            with zipfile.ZipFile(jar) as source:
+                names = set(source.namelist())
+                for name in JAR_RESOURCES:
+                    if name in existing or name not in names:
+                        continue
+                    target.writestr(name, source.read(name))
+                    existing.add(name)
+                    added += 1
+    return added
+
+
 def package_apk(cfg):
     icons = os.path.join(DIST, "res-icons")
     shutil.rmtree(icons, ignore_errors=True)
@@ -157,9 +183,13 @@ def package_apk(cfg):
         run([AAPT2, "compile", "--dir", res_dir, "-o", compiled], "aapt2 compile")
         units.append(compiled)
 
+    assets = os.path.join(SRC, "assets")
+    asset_args = ["-A", assets] if os.path.isdir(assets) else []
+
     linked = os.path.join(DIST, "app-linked.apk")
     run([AAPT2, "link", "-o", linked,
          "--manifest", os.path.join(SRC, "AndroidManifest.xml"),
+         *asset_args,
          "-I", ANDROID_JAR,
          "--min-sdk-version", str(cfg["min_sdk"]),
          "--target-sdk-version", str(cfg["target_sdk"]),
@@ -168,6 +198,9 @@ def package_apk(cfg):
 
     with zipfile.ZipFile(linked, "a", compression=zipfile.ZIP_STORED) as zf:
         zf.write(os.path.join(DIST, "dex", "classes.dex"), "classes.dex")
+    copied = add_jar_resources(linked, glob.glob(os.path.join(LIBS, "*.jar")))
+    if copied:
+        print("  jar resources: %d file(s)" % copied)
     return linked
 
 

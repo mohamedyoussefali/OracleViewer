@@ -24,12 +24,19 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * Read-only item lookup: search by code/barcode, name, supplier, price or
  * quantity, and scan a barcode with the phone camera.
+ *
+ * Rows come from Oracle (ITEMS + ITEMS_SIZES + CUSTOMERS_VENDORS) as soon as a
+ * connection is configured; until then the packaged snapshot of S2026.sql is
+ * used so the app still works offline.
  */
 public class MainActivity extends Activity {
 
@@ -50,6 +57,14 @@ public class MainActivity extends Activity {
     private ListView listView;
     private String pendingScanCode;
 
+    private DbConfig config;
+    private String configKey;
+    private List<Item> rows = new ArrayList<Item>();
+    private boolean live;
+    private String loadError;
+    private long lastLoad;
+    private int loadToken;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -59,8 +74,26 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
 
+        config = DbConfig.load(this);
+        configKey = config.toString();
+        rows = Item.fromSnapshot(this);
+
         setContentView(buildScreen());
         runSearch("");
+        if (config.isComplete()) {
+            reload();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        DbConfig current = DbConfig.load(this);
+        if (!current.toString().equals(configKey)) {
+            config = current;
+            configKey = current.toString();
+            reload();
+        }
     }
 
     private int dp(float value) {
@@ -93,14 +126,34 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setBackground(box(NAVY, 0, NAVY));
-        header.setPadding(dp(18), dp(16), dp(18), dp(16));
+        header.setPadding(dp(18), dp(14), dp(14), dp(14));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
         title.setText("استعلام الأصناف");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        header.addView(title);
+        top.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView settings = new TextView(this);
+        settings.setText("الاتصال");
+        settings.setTextColor(Color.WHITE);
+        settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        settings.setGravity(Gravity.CENTER);
+        settings.setPadding(dp(12), dp(7), dp(12), dp(7));
+        settings.setBackground(box(0x1FFFFFFF, dp(16), 0x55FFFFFF));
+        settings.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
+        top.addView(settings);
+        header.addView(top);
 
         TextView sub = new TextView(this);
         sub.setText("كود / باركود الصنف  •  الاسم  •  المورد  •  سعر البيع  •  الكمية الآن");
@@ -166,7 +219,6 @@ public class MainActivity extends Activity {
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         status.setPadding(dp(16), dp(6), dp(16), dp(6));
         status.setBackgroundColor(Color.WHITE);
-        status.setText("بيانات تجريبية");
         return status;
     }
 
@@ -183,14 +235,69 @@ public class MainActivity extends Activity {
     }
 
     private void runSearch(String term) {
-        List<Item> rows = Item.search(term);
-        adapter.setRows(rows);
-        if (rows.isEmpty()) {
-            status.setText("لا توجد نتائج مطابقة  •  بيانات تجريبية");
+        List<Item> found = Item.search(rows, term);
+        adapter.setRows(found);
+        String count = String.format(Locale.US, "%d نتيجة", found.size());
+        if (live) {
+            String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(lastLoad));
+            status.setText(count + "  •  أوراكل " + config.describe() + "  •  " + time);
+        } else if (loadError != null) {
+            status.setText(count + "  •  تعذر الاتصال: " + loadError + "  •  نسخة محلية");
+        } else if (config.isComplete()) {
+            status.setText(count + "  •  جارٍ الاتصال بأوراكل " + config.describe() + " …");
         } else {
-            String head = String.format(Locale.US, "%d نتيجة", rows.size());
-            status.setText(head + "  •  بيانات تجريبية محلية (لم يتم الربط بقاعدة البيانات بعد)");
+            status.setText(count + "  •  نسخة محلية من S2026.sql  •  اضغط «الاتصال» للربط بأوراكل");
         }
+        status.setTextColor(loadError != null && !live ? 0xFFB3261E : MUTED);
+    }
+
+    private void reload() {
+        loadError = null;
+        final DbConfig cfg = config.copy();
+        final int token = ++loadToken;
+
+        if (!cfg.isComplete()) {
+            rows = Item.fromSnapshot(this);
+            live = false;
+            runSearch(searchBox.getText().toString());
+            return;
+        }
+
+        status.setTextColor(MUTED);
+        status.setText("جارٍ الاتصال بأوراكل " + cfg.describe() + " …");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final List<Item> loaded = OracleSource.load(cfg);
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (token != loadToken) {
+                                return;
+                            }
+                            rows = loaded;
+                            live = true;
+                            loadError = null;
+                            lastLoad = System.currentTimeMillis();
+                            runSearch(searchBox.getText().toString());
+                        }
+                    });
+                } catch (final Throwable error) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (token != loadToken) {
+                                return;
+                            }
+                            live = false;
+                            loadError = OracleSource.describeError(error);
+                            if (rows.isEmpty()) {
+                                rows = Item.fromSnapshot(MainActivity.this);
+                            }
+                            runSearch(searchBox.getText().toString());
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private void startScan() {
@@ -238,7 +345,7 @@ public class MainActivity extends Activity {
         pendingScanCode = null;
         runSearch(code);
 
-        Item match = Item.byCode(code);
+        Item match = Item.byCode(rows, code);
         if (match == null) {
             Toast.makeText(this, "الكود " + code + " غير موجود في البيانات الحالية",
                     Toast.LENGTH_LONG).show();
@@ -247,19 +354,19 @@ public class MainActivity extends Activity {
 
     private class ListAdapter extends BaseAdapter {
 
-        private List<Item> rows = new java.util.ArrayList<Item>();
+        private List<Item> items = new ArrayList<Item>();
 
         void setRows(List<Item> newRows) {
-            rows = newRows;
+            items = newRows;
             notifyDataSetChanged();
         }
 
         public int getCount() {
-            return rows.size();
+            return items.size();
         }
 
         public Object getItem(int position) {
-            return rows.get(position);
+            return items.get(position);
         }
 
         public long getItemId(int position) {
@@ -313,10 +420,14 @@ public class MainActivity extends Activity {
                 card = (LinearLayout) convertView;
             }
 
-            Item item = rows.get(position);
+            Item item = items.get(position);
+            String code = "الكود: " + item.code;
+            if (item.barcode.length() > 0 && !item.barcode.equals(item.code)) {
+                code += "  •  باركود: " + item.barcode;
+            }
             ((TextView) card.findViewById(1001)).setText(item.name);
             ((TextView) card.findViewById(1002)).setText(
-                    "الكود: " + item.code + "  •  المورد: " + item.supplier);
+                    code + "  •  المورد: " + (item.supplier.length() > 0 ? item.supplier : "—"));
             ((TextView) card.findViewById(1003)).setText(
                     "سعر البيع: " + Item.money(item.price) + " ج.م");
             TextView qtyView = (TextView) card.findViewById(1004);
