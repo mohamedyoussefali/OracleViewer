@@ -9,6 +9,8 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -51,6 +53,9 @@ public class MainActivity extends Activity {
     private static final int REQ_SCAN = 101;
     private static final int REQ_CAMERA = 102;
 
+    /** The screen re-reads Oracle on this interval so stock/price changes appear live. */
+    private static final long AUTO_REFRESH_MS = 15000;
+
     private EditText searchBox;
     private TextView status;
     private ListAdapter adapter;
@@ -60,9 +65,20 @@ public class MainActivity extends Activity {
     private List<Item> rows = new ArrayList<Item>();
     private boolean live;
     private boolean loading;
+    private boolean syncing;
     private String loadError;
     private long lastLoad;
     private int loadToken;
+
+    private final Handler refreshHandler = new Handler(Looper.getMainLooper());
+    private final Runnable autoRefresh = new Runnable() {
+        public void run() {
+            if (!loading && !syncing) {
+                reload(true);
+            }
+            refreshHandler.postDelayed(this, AUTO_REFRESH_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -83,9 +99,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (!live && !loading) {
-            reload();
+        if (!loading && !syncing) {
+            reload(live);
         }
+        refreshHandler.removeCallbacks(autoRefresh);
+        refreshHandler.postDelayed(autoRefresh, AUTO_REFRESH_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        refreshHandler.removeCallbacks(autoRefresh);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        refreshHandler.removeCallbacks(autoRefresh);
+        super.onDestroy();
     }
 
     private int dp(float value) {
@@ -210,16 +240,18 @@ public class MainActivity extends Activity {
         List<Item> found = Item.search(rows, term);
         adapter.setRows(found);
         String count = String.format(Locale.US, "%d نتيجة", found.size());
-        if (live) {
-            String time = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(lastLoad));
-            status.setText(count + "  •  أوراكل " + DbConfig.describe() + "  •  " + time);
+        if (loadError != null) {
+            status.setText(count + "  •  تعذر التحديث: " + loadError
+                    + (live ? "  •  آخر بيانات من أوراكل" : "  •  نسخة محلية"));
+            status.setTextColor(0xFFB3261E);
+        } else if (live) {
+            String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(lastLoad));
+            status.setText(count + "  •  أوراكل " + DbConfig.describe() + "  •  " + time
+                    + "  •  تحديث تلقائي");
             status.setTextColor(MUTED);
         } else if (loading) {
             status.setText(count + "  •  جارٍ الاتصال بأوراكل " + DbConfig.describe() + " …");
             status.setTextColor(MUTED);
-        } else if (loadError != null) {
-            status.setText(count + "  •  تعذر الاتصال: " + loadError + "  •  نسخة محلية");
-            status.setTextColor(0xFFB3261E);
         } else {
             status.setText(count + "  •  نسخة محلية من S2026.sql");
             status.setTextColor(MUTED);
@@ -227,8 +259,24 @@ public class MainActivity extends Activity {
     }
 
     private void reload() {
-        loading = true;
-        loadError = null;
+        reload(false);
+    }
+
+    /**
+     * Re-reads the items table.
+     *
+     * A silent reload is the automatic 15-second refresh: the list keeps the
+     * current rows and timestamp until fresh data arrives, so scrolling and
+     * typing are not interrupted. A loud reload is the first load / explicit
+     * retry and clears the previous error message.
+     */
+    private void reload(boolean silent) {
+        if (silent) {
+            syncing = true;
+        } else {
+            loading = true;
+            loadError = null;
+        }
         final int token = ++loadToken;
         runSearch(searchBox.getText().toString());
 
@@ -244,6 +292,7 @@ public class MainActivity extends Activity {
                             rows = loaded;
                             live = true;
                             loading = false;
+                            syncing = false;
                             loadError = null;
                             lastLoad = System.currentTimeMillis();
                             runSearch(searchBox.getText().toString());
@@ -255,10 +304,11 @@ public class MainActivity extends Activity {
                             if (token != loadToken) {
                                 return;
                             }
-                            live = false;
                             loading = false;
+                            syncing = false;
                             loadError = OracleSource.describeError(error);
-                            if (rows.isEmpty()) {
+                            if (!live || rows.isEmpty()) {
+                                live = false;
                                 rows = Item.fromSnapshot(MainActivity.this);
                             }
                             runSearch(searchBox.getText().toString());
