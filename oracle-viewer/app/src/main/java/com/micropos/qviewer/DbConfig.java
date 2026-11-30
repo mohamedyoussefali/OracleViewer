@@ -5,7 +5,7 @@ import java.util.Locale;
 /**
  * Fixed Oracle connection, built into the app:
  *
- *   jdbc:oracle:thin:@192.168.1.57:1521:xe
+ *   jdbc:oracle:thin:@192.168.100.57:1521:xe
  *   user / schema : s2026
  *   password      : s
  *
@@ -13,7 +13,7 @@ import java.util.Locale;
  */
 public final class DbConfig {
 
-    public static final String HOST = "192.168.1.57";
+    public static final String HOST = "192.168.100.57";
     public static final String PORT = "1521";
     public static final String SID = "xe";
     public static final String SCHEMA = "S2026";
@@ -27,7 +27,7 @@ public final class DbConfig {
         return "jdbc:oracle:thin:@" + HOST + ":" + PORT + ":" + SID;
     }
 
-    /** "s2026@192.168.1.57:1521:xe" for status lines. */
+    /** "s2026@192.168.100.57:1521:xe" for status lines. */
     public static String describe() {
         return USER + "@" + HOST + ":" + PORT + ":" + SID;
     }
