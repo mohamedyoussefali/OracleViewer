@@ -17,6 +17,9 @@ import java.util.Properties;
  *   VIEW_INVENTORY (ITEM_ID, ONHAND = live stock, open balance + movements)
  *   STOCKING (ITEM_ID, ONHAND = manual stock rows, may be empty)
  *   CUSTOMERS_VENDORS (CV_ID, CV_TYPE, CV_NAME)
+ *   TRANSACTION_DETAILS (ITEM_ID, QTYIN_PUR = purchased, QTYOUT_SAL = sold,
+ *                        QTYOUT_RPUR = purchase returns, QTYIN_RSAL = sales
+ *                        returns, TRA_DET_TOTALITEM = line value)
  *
  * CV_ID alone is not unique (customers type 0, suppliers type 1) and the stock
  * and price tables hold one row per size/colour/warehouse, so every value is a
@@ -26,6 +29,12 @@ import java.util.Properties;
  * Quantity: VIEW_INVENTORY.ONHAND (what the POS itself reports), then
  * STOCKING.ONHAND, then the cached ITEMS.QTY.
  * Price: the highest positive IS_SALES1; 0 means "no price stored".
+ *
+ * Movement totals come from one GROUP BY over TRANSACTION_DETAILS joined on
+ * ITEM_ID: quantities are the sum of the matching QTY column, values are the
+ * sum of TRA_DET_TOTALITEM on the same rows (the line value after discount).
+ * No TRANS_TYPE filter is used: the columns already say what the movement is,
+ * so no type numbering can be misread.
  */
 public final class OracleSource {
 
@@ -36,6 +45,10 @@ public final class OracleSource {
     }
 
     public static String sql(String schema, int limit, boolean withInventoryView) {
+        return sql(schema, limit, withInventoryView, true);
+    }
+
+    public static String sql(String schema, int limit, boolean withInventoryView, boolean withTotals) {
         String owner = DbConfig.owner(schema);
         String qty = withInventoryView
                 ? "NVL((SELECT SUM(v.ONHAND)"
@@ -48,6 +61,30 @@ public final class OracleSource {
                   + "        FROM " + owner + ".STOCKING st"
                   + "       WHERE st.ITEM_ID = i.ITEM_ID), NVL(i.QTY, 0)) AS QTY";
 
+        String totals = withTotals
+                ? " LEFT JOIN (SELECT d.ITEM_ID AS DID,"
+                  + " SUM(NVL(d.QTYIN_PUR,0)) AS PUR_QTY,"
+                  + " SUM(CASE WHEN NVL(d.QTYIN_PUR,0) <> 0 THEN NVL(d.TRA_DET_TOTALITEM,0) ELSE 0 END) AS PUR_VAL,"
+                  + " SUM(NVL(d.QTYOUT_SAL,0)) AS SAL_QTY,"
+                  + " SUM(CASE WHEN NVL(d.QTYOUT_SAL,0) <> 0 THEN NVL(d.TRA_DET_TOTALITEM,0) ELSE 0 END) AS SAL_VAL,"
+                  + " SUM(NVL(d.QTYIN_RSAL,0)) AS RSAL_QTY,"
+                  + " SUM(CASE WHEN NVL(d.QTYIN_RSAL,0) <> 0 THEN NVL(d.TRA_DET_TOTALITEM,0) ELSE 0 END) AS RSAL_VAL,"
+                  + " SUM(NVL(d.QTYOUT_RPUR,0)) AS RPUR_QTY,"
+                  + " SUM(CASE WHEN NVL(d.QTYOUT_RPUR,0) <> 0 THEN NVL(d.TRA_DET_TOTALITEM,0) ELSE 0 END) AS RPUR_VAL"
+                  + " FROM " + owner + ".TRANSACTION_DETAILS d"
+                  + " GROUP BY d.ITEM_ID) t ON t.DID = i.ITEM_ID"
+                : "";
+        String totalsCols = withTotals
+                ? ", NVL(t.PUR_QTY,0) AS PUR_QTY"
+                  + ", NVL(t.PUR_VAL,0) AS PUR_VAL"
+                  + ", NVL(t.SAL_QTY,0) AS SAL_QTY"
+                  + ", NVL(t.SAL_VAL,0) AS SAL_VAL"
+                  + ", NVL(t.RSAL_QTY,0) AS RSAL_QTY"
+                  + ", NVL(t.RSAL_VAL,0) AS RSAL_VAL"
+                  + ", NVL(t.RPUR_QTY,0) AS RPUR_QTY"
+                  + ", NVL(t.RPUR_VAL,0) AS RPUR_VAL"
+                : "";
+
         return "SELECT * FROM ("
                 + " SELECT i.ITEM_ID AS CODE,"
                 + " i.ITEM_BARCODE AS BARCODE,"
@@ -58,8 +95,9 @@ public final class OracleSource {
                 + " NVL((SELECT MAX(z.IS_SALES1)"
                 + "        FROM " + owner + ".ITEMS_SIZES z"
                 + "       WHERE z.ITEM_ID = i.ITEM_ID AND NVL(z.IS_SALES1, 0) > 0), 0) AS PRICE,"
-                + " " + qty
+                + " " + qty + totalsCols
                 + " FROM " + owner + ".ITEMS i"
+                + totals
                 + " ORDER BY i.ITEM_NAME"
                 + ") WHERE ROWNUM <= " + limit;
     }
@@ -90,19 +128,31 @@ public final class OracleSource {
     }
 
     private static List<Item> loadSchema(String schema, int limit) throws Exception {
-        try {
-            return query(schema, limit, true);
-        } catch (SQLException error) {
-            if (error.getErrorCode() != ORA_TABLE_OR_VIEW_MISSING) {
-                throw error;
+        boolean withView = true;
+        boolean withTotals = true;
+        while (true) {
+            try {
+                return query(schema, limit, withView, withTotals);
+            } catch (SQLException error) {
+                if (error.getErrorCode() != ORA_TABLE_OR_VIEW_MISSING) {
+                    throw error;
+                }
+                // A table this schema does not have: keep the lookup working with
+                // STOCKING / ITEMS.QTY and, if needed, without movement totals.
+                if (withTotals) {
+                    withTotals = false;
+                } else if (withView) {
+                    withView = false;
+                } else {
+                    throw error;
+                }
             }
-            // This schema has no VIEW_INVENTORY: fall back to STOCKING / ITEMS.QTY.
-            return query(schema, limit, false);
         }
     }
 
-    private static List<Item> query(String schema, int limit, boolean withView) throws Exception {
-        String query = sql(schema, limit, withView);
+    private static List<Item> query(String schema, int limit, boolean withView, boolean withTotals)
+            throws Exception {
+        String query = sql(schema, limit, withView, withTotals);
 
         Properties props = new Properties();
         props.setProperty("user", DbConfig.USER);
@@ -126,7 +176,11 @@ public final class OracleSource {
                             rs.getString("NAME"),
                             rs.getString("SUPPLIER"),
                             rs.getDouble("PRICE"),
-                            rs.getDouble("QTY")));
+                            rs.getDouble("QTY"),
+                            withTotals ? new Item.Movement(rs.getDouble("PUR_QTY"), rs.getDouble("PUR_VAL")) : null,
+                            withTotals ? new Item.Movement(rs.getDouble("SAL_QTY"), rs.getDouble("SAL_VAL")) : null,
+                            withTotals ? new Item.Movement(rs.getDouble("RPUR_QTY"), rs.getDouble("RPUR_VAL")) : null,
+                            withTotals ? new Item.Movement(rs.getDouble("RSAL_QTY"), rs.getDouble("RSAL_VAL")) : null));
                 }
             } finally {
                 rs.close();

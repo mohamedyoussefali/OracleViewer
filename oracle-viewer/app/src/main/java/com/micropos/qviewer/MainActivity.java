@@ -53,6 +53,13 @@ public class MainActivity extends Activity {
     private static final int REQ_SCAN = 101;
     private static final int REQ_CAMERA = 102;
 
+    /** The four totals shown on every item card: purchases, sales and their returns. */
+    private static final String[] MOVEMENT_LABELS = {
+            "إجمالي المشتريات", "إجمالي المبيعات",
+            "مرتجع المشتريات", "مرتجع المبيعات"};
+    private static final int[] MOVEMENT_LABEL_IDS = {2001, 2002, 2003, 2004};
+    private static final int[] MOVEMENT_VALUE_IDS = {2101, 2102, 2103, 2104};
+
     /** The screen re-reads Oracle on this interval so stock/price changes appear live. */
     private static final long AUTO_REFRESH_MS = 15000;
 
@@ -434,6 +441,11 @@ public class MainActivity extends Activity {
                 bottom.addView(qty);
 
                 card.addView(bottom);
+
+                LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                gridParams.topMargin = dp(8);
+                card.addView(buildMovements(), gridParams);
             } else {
                 card = (LinearLayout) convertView;
             }
@@ -457,7 +469,74 @@ public class MainActivity extends Activity {
             TextView qtyView = (TextView) card.findViewById(1004);
             qtyView.setText("الكمية: " + Item.quantity(item.qty));
             qtyView.setTextColor(item.qty > 0 ? NAVY : 0xFFB3261E);
+
+            bindMovement(card, 0, item.purchased);
+            bindMovement(card, 1, item.sold);
+            bindMovement(card, 2, item.purchaseReturn);
+            bindMovement(card, 3, item.salesReturn);
             return card;
+        }
+    }
+
+    /** Two rows of two cells: label, then the value in pounds (or a dash when never moved). */
+    private LinearLayout buildMovements() {
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setBackgroundColor(BG);
+        grid.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        String[] labels = MOVEMENT_LABELS;
+        for (int row = 0; row < 2; row++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            if (row > 0) {
+                line.setPadding(0, dp(6), 0, 0);
+            }
+            for (int col = 0; col < 2; col++) {
+                int index = row * 2 + col;
+                line.addView(movementCell(labels[index],
+                                MOVEMENT_LABEL_IDS[index], MOVEMENT_VALUE_IDS[index]),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            grid.addView(line);
+        }
+        return grid;
+    }
+
+    private LinearLayout movementCell(String label, int labelId, int valueId) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setId(labelId);
+        title.setText(label);
+        title.setTextColor(MUTED);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        cell.addView(title);
+
+        TextView value = new TextView(this);
+        value.setId(valueId);
+        value.setTextColor(TEXT);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        value.setTypeface(null, android.graphics.Typeface.BOLD);
+        value.setPadding(0, dp(2), 0, 0);
+        cell.addView(value);
+
+        return cell;
+    }
+
+    private void bindMovement(LinearLayout card, int index, Item.Movement movement) {
+        TextView label = (TextView) card.findViewById(MOVEMENT_LABEL_IDS[index]);
+        TextView value = (TextView) card.findViewById(MOVEMENT_VALUE_IDS[index]);
+        String base = MOVEMENT_LABELS[index];
+        if (movement.isEmpty()) {
+            label.setText(base);
+            value.setText("—");
+            value.setTextColor(MUTED);
+        } else {
+            label.setText(base + " • " + Item.quantity(movement.qty) + " قطعة");
+            value.setText(Item.amount(movement.value) + " ج.م");
+            value.setTextColor(TEXT);
         }
     }
 }

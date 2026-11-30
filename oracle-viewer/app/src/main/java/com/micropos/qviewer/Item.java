@@ -25,19 +25,55 @@ public class Item {
     public final String supplier;
     public final double price;
     public final double qty;
+    public final Movement purchased;
+    public final Movement sold;
+    public final Movement purchaseReturn;
+    public final Movement salesReturn;
+
+    /** Quantity and value of one kind of movement (purchase, sale, return). */
+    public static final class Movement {
+        public final double qty;
+        public final double value;
+
+        public Movement(double qty, double value) {
+            this.qty = qty;
+            this.value = value;
+        }
+
+        public boolean isEmpty() {
+            return Math.abs(qty) < 0.0001 && Math.abs(value) < 0.005;
+        }
+    }
+
+    private static final Movement NONE = new Movement(0d, 0d);
 
     public Item(String code, String barcode, String name, String supplier,
                 double price, double qty) {
+        this(code, barcode, name, supplier, price, qty, null, null, null, null);
+    }
+
+    public Item(String code, String barcode, String name, String supplier,
+                double price, double qty, Movement purchased, Movement sold,
+                Movement purchaseReturn, Movement salesReturn) {
         this.code = code == null ? "" : code;
         this.barcode = barcode == null ? "" : barcode;
         this.name = name == null ? "" : name;
         this.supplier = supplier == null ? "" : supplier;
         this.price = price;
         this.qty = qty;
+        this.purchased = purchased == null ? NONE : purchased;
+        this.sold = sold == null ? NONE : sold;
+        this.purchaseReturn = purchaseReturn == null ? NONE : purchaseReturn;
+        this.salesReturn = salesReturn == null ? NONE : salesReturn;
     }
 
     public static String money(double value) {
         return String.format(Locale.US, "%.2f", value);
+    }
+
+    /** Money for display: thousands separated, two decimals (229600 -> 229,600.00). */
+    public static String amount(double value) {
+        return String.format(Locale.US, "%,.2f", value);
     }
 
     public static String quantity(double value) {
