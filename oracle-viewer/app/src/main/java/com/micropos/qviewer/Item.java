@@ -52,13 +52,36 @@ public class Item {
         if (code.equals(wanted) || (barcode.length() > 0 && barcode.equals(wanted))) {
             return true;
         }
-        // Scanners keep the EAN-13 leading zero, the shop code may not (and vice versa).
         String scanned = numeric(wanted);
         if (scanned == null) {
             return false;
         }
-        return scanned.equals(numeric(code))
-                || (barcode.length() > 0 && scanned.equals(numeric(barcode)));
+        return matchesDigits(scanned, numeric(code))
+                || (barcode.length() > 0 && matchesDigits(scanned, numeric(barcode)));
+    }
+
+    /**
+     * Compares two digit strings the way a till does: the same number written
+     * with or without the EAN leading zero matches, and a long barcode also
+     * matches its shop code when only a GS1 prefix/check digit differs
+     * (the shop stores 221025022431, the pack prints 6221025022431).
+     */
+    private static boolean matchesDigits(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.equals(b)) {
+            return true;
+        }
+        if (a.length() < 8 || b.length() < 8) {
+            return false;
+        }
+        String longer = a.length() >= b.length() ? a : b;
+        String shorter = a.length() >= b.length() ? b : a;
+        if (longer.length() - shorter.length() > 2) {
+            return false;
+        }
+        return longer.endsWith(shorter) || longer.startsWith(shorter);
     }
 
     /** The value as digits without leading zeros, or null when it is not numeric. */
@@ -90,6 +113,7 @@ public class Item {
         }
         for (Item item : rows) {
             if (t.length() == 0
+                    || item.matchesCode(t)
                     || item.code.toLowerCase(Locale.US).contains(t)
                     || item.barcode.toLowerCase(Locale.US).contains(t)
                     || item.name.toLowerCase(Locale.US).contains(t)
