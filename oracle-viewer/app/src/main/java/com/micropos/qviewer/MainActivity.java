@@ -242,18 +242,17 @@ public class MainActivity extends Activity {
         String count = String.format(Locale.US, "%d نتيجة", found.size());
         if (loadError != null) {
             status.setText(count + "  •  تعذر التحديث: " + loadError
-                    + (live ? "  •  آخر بيانات من أوراكل" : "  •  نسخة محلية"));
+                    + (live ? "  •  آخر بيانات محفوظة" : "  •  نسخة محلية"));
             status.setTextColor(0xFFB3261E);
         } else if (live) {
             String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(lastLoad));
-            status.setText(count + "  •  أوراكل " + DbConfig.describe() + "  •  " + time
-                    + "  •  تحديث تلقائي");
+            status.setText(count + "  •  آخر تحديث " + time + "  •  تحديث تلقائي");
             status.setTextColor(MUTED);
         } else if (loading) {
-            status.setText(count + "  •  جارٍ الاتصال بأوراكل " + DbConfig.describe() + " …");
+            status.setText(count + "  •  جارٍ تحديث البيانات …");
             status.setTextColor(MUTED);
         } else {
-            status.setText(count + "  •  نسخة محلية من S2026.sql");
+            status.setText(count + "  •  نسخة محلية");
             status.setTextColor(MUTED);
         }
     }
