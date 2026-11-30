@@ -397,8 +397,14 @@ public class MainActivity extends Activity {
             ((TextView) card.findViewById(1001)).setText(item.name);
             ((TextView) card.findViewById(1002)).setText(
                     code + "  •  المورد: " + (item.supplier.length() > 0 ? item.supplier : "—"));
-            ((TextView) card.findViewById(1003)).setText(
-                    "سعر البيع: " + Item.money(item.price) + " ج.م");
+            TextView priceView = (TextView) card.findViewById(1003);
+            if (item.price > 0) {
+                priceView.setText("سعر البيع: " + Item.money(item.price) + " ج.م");
+                priceView.setTextColor(GREEN);
+            } else {
+                priceView.setText("سعر البيع: غير محدد");
+                priceView.setTextColor(MUTED);
+            }
             TextView qtyView = (TextView) card.findViewById(1004);
             qtyView.setText("الكمية: " + Item.quantity(item.qty));
             qtyView.setTextColor(item.qty > 0 ? NAVY : 0xFFB3261E);

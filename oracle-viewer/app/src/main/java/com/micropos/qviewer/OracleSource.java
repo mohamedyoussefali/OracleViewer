@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -13,26 +14,40 @@ import java.util.Properties;
  *
  *   ITEMS (ITEM_ID, ITEM_NAME, ITEM_BARCODE, QTY, CV_ID, CV_TYPE)
  *   ITEMS_SIZES (ITEM_ID, IS_SALES1 = selling price)
- *   STOCKING (ITEM_ID, ONHAND = stock on hand)
+ *   VIEW_INVENTORY (ITEM_ID, ONHAND = live stock, open balance + movements)
+ *   STOCKING (ITEM_ID, ONHAND = manual stock rows, may be empty)
  *   CUSTOMERS_VENDORS (CV_ID, CV_TYPE, CV_NAME)
  *
- * CV_ID alone is not unique (customers use type 0, suppliers type 1), and
- * ITEMS_SIZES/STOCKING hold one row per size/colour/warehouse, so every
- * lookup value is a scalar subquery — that keeps exactly one row per item and
- * avoids duplicated supplier names or inflated quantities.
+ * CV_ID alone is not unique (customers type 0, suppliers type 1) and the stock
+ * and price tables hold one row per size/colour/warehouse, so every value is a
+ * scalar subquery: exactly one row per item, no duplicated suppliers and no
+ * multiplied quantities.
  *
- * Quantity: sum of STOCKING.ONHAND when the item has stock rows, otherwise the
- * cached ITEMS.QTY. Price: the highest positive IS_SALES1 of the item.
+ * Quantity: VIEW_INVENTORY.ONHAND (what the POS itself reports), then
+ * STOCKING.ONHAND, then the cached ITEMS.QTY.
+ * Price: the highest positive IS_SALES1; 0 means "no price stored".
  */
 public final class OracleSource {
 
     public static final int DEFAULT_LIMIT = 5000;
+    private static final int ORA_TABLE_OR_VIEW_MISSING = 942;
 
     private OracleSource() {
     }
 
-    public static String sql(String schema, int limit) {
+    public static String sql(String schema, int limit, boolean withInventoryView) {
         String owner = DbConfig.owner(schema);
+        String qty = withInventoryView
+                ? "NVL((SELECT SUM(v.ONHAND)"
+                  + "        FROM " + owner + ".VIEW_INVENTORY v"
+                  + "       WHERE v.ITEM_ID = i.ITEM_ID),"
+                  + "    NVL((SELECT SUM(st.ONHAND)"
+                  + "           FROM " + owner + ".STOCKING st"
+                  + "          WHERE st.ITEM_ID = i.ITEM_ID), NVL(i.QTY, 0))) AS QTY"
+                : "NVL((SELECT SUM(st.ONHAND)"
+                  + "        FROM " + owner + ".STOCKING st"
+                  + "       WHERE st.ITEM_ID = i.ITEM_ID), NVL(i.QTY, 0)) AS QTY";
+
         return "SELECT * FROM ("
                 + " SELECT i.ITEM_ID AS CODE,"
                 + " i.ITEM_BARCODE AS BARCODE,"
@@ -43,9 +58,7 @@ public final class OracleSource {
                 + " NVL((SELECT MAX(z.IS_SALES1)"
                 + "        FROM " + owner + ".ITEMS_SIZES z"
                 + "       WHERE z.ITEM_ID = i.ITEM_ID AND NVL(z.IS_SALES1, 0) > 0), 0) AS PRICE,"
-                + " NVL((SELECT SUM(st.ONHAND)"
-                + "        FROM " + owner + ".STOCKING st"
-                + "       WHERE st.ITEM_ID = i.ITEM_ID), NVL(i.QTY, 0)) AS QTY"
+                + " " + qty
                 + " FROM " + owner + ".ITEMS i"
                 + " ORDER BY i.ITEM_NAME"
                 + ") WHERE ROWNUM <= " + limit;
@@ -77,7 +90,19 @@ public final class OracleSource {
     }
 
     private static List<Item> loadSchema(String schema, int limit) throws Exception {
-        String query = sql(schema, limit);
+        try {
+            return query(schema, limit, true);
+        } catch (SQLException error) {
+            if (error.getErrorCode() != ORA_TABLE_OR_VIEW_MISSING) {
+                throw error;
+            }
+            // This schema has no VIEW_INVENTORY: fall back to STOCKING / ITEMS.QTY.
+            return query(schema, limit, false);
+        }
+    }
+
+    private static List<Item> query(String schema, int limit, boolean withView) throws Exception {
+        String query = sql(schema, limit, withView);
 
         Properties props = new Properties();
         props.setProperty("user", DbConfig.USER);

@@ -9,8 +9,8 @@ import java.util.Locale;
  *   user / password : s2026 / s
  *
  * The same server holds two item schemas, so the reader tries them in order:
- *   POS    — the schema that carries the live stock and selling prices
- *   S2026  — used only when POS has no items
+ *   S2026  — the shop schema (items, VIEW_INVENTORY stock)
+ *   POS    — used only when S2026 has no items
  * The app is read-only, so the credentials are only used for SELECTs.
  */
 public final class DbConfig {
@@ -22,7 +22,7 @@ public final class DbConfig {
     public static final String PASSWORD = "s";
 
     /** Schemas to read, in order; the first one returning rows wins. */
-    public static final String[] OWNERS = {"POS", "S2026"};
+    public static final String[] OWNERS = {"S2026", "POS"};
 
     private DbConfig() {
     }
