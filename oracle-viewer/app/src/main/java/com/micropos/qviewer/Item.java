@@ -49,7 +49,33 @@ public class Item {
 
     /** True when the scanned/searched code is this row's item code or barcode. */
     public boolean matchesCode(String wanted) {
-        return code.equals(wanted) || (barcode.length() > 0 && barcode.equals(wanted));
+        if (code.equals(wanted) || (barcode.length() > 0 && barcode.equals(wanted))) {
+            return true;
+        }
+        // Scanners keep the EAN-13 leading zero, the shop code may not (and vice versa).
+        String scanned = numeric(wanted);
+        if (scanned == null) {
+            return false;
+        }
+        return scanned.equals(numeric(code))
+                || (barcode.length() > 0 && scanned.equals(numeric(barcode)));
+    }
+
+    /** The value as digits without leading zeros, or null when it is not numeric. */
+    private static String numeric(String value) {
+        if (value == null || value.length() == 0) {
+            return null;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isDigit(value.charAt(i))) {
+                return null;
+            }
+        }
+        int start = 0;
+        while (start < value.length() - 1 && value.charAt(start) == '0') {
+            start++;
+        }
+        return value.substring(start);
     }
 
     /**
