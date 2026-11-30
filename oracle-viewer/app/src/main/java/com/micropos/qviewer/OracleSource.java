@@ -9,14 +9,20 @@ import java.util.List;
 import java.util.Properties;
 
 /**
- * Read-only reader for the S2026 Oracle schema.
+ * Read-only reader for the shop Oracle schemas.
  *
  *   ITEMS (ITEM_ID, ITEM_NAME, ITEM_BARCODE, QTY, CV_ID, CV_TYPE)
  *   ITEMS_SIZES (ITEM_ID, IS_SALES1 = selling price)
+ *   STOCKING (ITEM_ID, ONHAND = stock on hand)
  *   CUSTOMERS_VENDORS (CV_ID, CV_TYPE, CV_NAME)
  *
- * CV_ID alone is not unique (customers use type 0, suppliers type 1), so the
- * join also matches CV_TYPE — otherwise supplier names are duplicated.
+ * CV_ID alone is not unique (customers use type 0, suppliers type 1), and
+ * ITEMS_SIZES/STOCKING hold one row per size/colour/warehouse, so every
+ * lookup value is a scalar subquery — that keeps exactly one row per item and
+ * avoids duplicated supplier names or inflated quantities.
+ *
+ * Quantity: sum of STOCKING.ONHAND when the item has stock rows, otherwise the
+ * cached ITEMS.QTY. Price: the highest positive IS_SALES1 of the item.
  */
 public final class OracleSource {
 
@@ -25,34 +31,53 @@ public final class OracleSource {
     private OracleSource() {
     }
 
-    public static String sql(int limit) {
-        String owner = DbConfig.owner();
+    public static String sql(String schema, int limit) {
+        String owner = DbConfig.owner(schema);
         return "SELECT * FROM ("
                 + " SELECT i.ITEM_ID AS CODE,"
                 + " i.ITEM_BARCODE AS BARCODE,"
                 + " i.ITEM_NAME AS NAME,"
-                + " cv.CV_NAME AS SUPPLIER,"
-                + " NVL(s.PRICE, 0) AS PRICE,"
-                + " NVL(i.QTY, 0) AS QTY"
+                + " NVL((SELECT MAX(cv.CV_NAME)"
+                + "        FROM " + owner + ".CUSTOMERS_VENDORS cv"
+                + "       WHERE cv.CV_ID = i.CV_ID AND cv.CV_TYPE = i.CV_TYPE), ' ') AS SUPPLIER,"
+                + " NVL((SELECT MAX(z.IS_SALES1)"
+                + "        FROM " + owner + ".ITEMS_SIZES z"
+                + "       WHERE z.ITEM_ID = i.ITEM_ID AND NVL(z.IS_SALES1, 0) > 0), 0) AS PRICE,"
+                + " NVL((SELECT SUM(st.ONHAND)"
+                + "        FROM " + owner + ".STOCKING st"
+                + "       WHERE st.ITEM_ID = i.ITEM_ID), NVL(i.QTY, 0)) AS QTY"
                 + " FROM " + owner + ".ITEMS i"
-                + " LEFT JOIN " + owner + ".CUSTOMERS_VENDORS cv"
-                + "   ON cv.CV_ID = i.CV_ID AND cv.CV_TYPE = i.CV_TYPE"
-                + " LEFT JOIN (SELECT ITEM_ID, MAX(IS_SALES1) AS PRICE"
-                + "              FROM " + owner + ".ITEMS_SIZES GROUP BY ITEM_ID) s"
-                + "   ON s.ITEM_ID = i.ITEM_ID"
                 + " ORDER BY i.ITEM_NAME"
                 + ") WHERE ROWNUM <= " + limit;
     }
 
-    /** Loads every item row; cheap enough for a lookup app (a few thousand rows). */
+    /** Loads every item row from the first schema that has any. */
     public static List<Item> load() throws Exception {
         return load(DEFAULT_LIMIT);
     }
 
     public static List<Item> load(int limit) throws Exception {
-        String query = sql(limit);
-
         Class.forName("oracle.jdbc.driver.OracleDriver");
+
+        Exception failure = null;
+        for (String schema : DbConfig.OWNERS) {
+            try {
+                List<Item> rows = loadSchema(schema, limit);
+                if (!rows.isEmpty()) {
+                    return rows;
+                }
+            } catch (Exception error) {
+                failure = error;
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return new ArrayList<Item>();
+    }
+
+    private static List<Item> loadSchema(String schema, int limit) throws Exception {
+        String query = sql(schema, limit);
 
         Properties props = new Properties();
         props.setProperty("user", DbConfig.USER);
