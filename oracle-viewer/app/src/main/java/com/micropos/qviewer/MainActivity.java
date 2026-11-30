@@ -478,7 +478,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Two rows of two cells: label, then the value in pounds (or a dash when never moved). */
+    /** Two rows of two cells: label, then the moved quantity in pieces (or a dash when never moved). */
     private LinearLayout buildMovements() {
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
@@ -534,8 +534,8 @@ public class MainActivity extends Activity {
             value.setText("—");
             value.setTextColor(MUTED);
         } else {
-            label.setText(base + " • " + Item.quantity(movement.qty) + " قطعة");
-            value.setText(Item.amount(movement.value) + " ج.م");
+            label.setText(base);
+            value.setText(Item.quantity(movement.qty) + " قطعة");
             value.setTextColor(TEXT);
         }
     }
