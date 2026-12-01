@@ -1,0 +1,248 @@
+package com.micropos.qviewer;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Home screen of the app: the Resala Tech mark and the one entry point the
+ * lookup app needs — a button that opens the items inquiry screen.
+ *
+ * Every time the screen opens it also checks the stock and posts the
+ * "كميات أقل من 10" notification when items are running out.
+ */
+public class HomeActivity extends Activity {
+
+    private static final int REQ_NOTIFICATIONS = 201;
+    /** The stock is re-read on a re-open only after this long, so returning
+     *  from the lookup screen does not query Oracle again. */
+    private static final long LOW_STOCK_STALE_MS = 60000;
+
+    private List<Item> lowStock = new ArrayList<Item>();
+    private boolean loadingLowStock;
+    private long lowStockLoadedAt;
+    private int lowStockToken;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        getWindow().setStatusBarColor(Palette.BLUE_INK);
+        getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        setContentView(buildScreen());
+        askNotificationPermission();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!loadingLowStock && (lowStockLoadedAt == 0
+                || System.currentTimeMillis() - lowStockLoadedAt > LOW_STOCK_STALE_MS)) {
+            refreshLowStock();
+        } else if (lowStockLoadedAt != 0) {
+            // Opened again: bring the alert back up to date in the shade.
+            LowStock.notify(this, lowStock);
+        }
+    }
+
+    private void askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_NOTIFICATIONS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] granted) {
+        if (code == REQ_NOTIFICATIONS && granted.length > 0
+                && granted[0] == PackageManager.PERMISSION_GRANTED) {
+            LowStock.notify(this, lowStock);
+        }
+    }
+
+    /** Reads the stock in the background and posts the low-stock alert. */
+    private void refreshLowStock() {
+        loadingLowStock = true;
+        final int token = ++lowStockToken;
+        new Thread(new Runnable() {
+            public void run() {
+                List<Item> result;
+                try {
+                    result = LowStock.rows(OracleSource.load());
+                } catch (Throwable error) {
+                    result = LowStock.rows(Item.fromSnapshot(HomeActivity.this));
+                }
+                final List<Item> rows = result;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (token != lowStockToken) {
+                            return;
+                        }
+                        loadingLowStock = false;
+                        lowStock = rows;
+                        lowStockLoadedAt = System.currentTimeMillis();
+                        LowStock.notify(HomeActivity.this, lowStock);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private View buildScreen() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Palette.BG);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+        root.addView(buildHero(), cardParams(dp(14), dp(14), dp(14), 0));
+        root.addView(buildMenu(), cardParams(dp(14), dp(12), dp(14), 0));
+
+        View spacer = new View(this);
+        root.addView(spacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView footer = new TextView(this);
+        footer.setText("رسالة تك  •  نظام إدارة المبيعات والمخزون");
+        footer.setTextColor(Palette.MUTED);
+        footer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(16), dp(12), dp(16), dp(18));
+        root.addView(footer);
+
+        return root;
+    }
+
+    private LinearLayout.LayoutParams cardParams(int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.setMargins(left, top, right, bottom);
+        return params;
+    }
+
+    private View buildHero() {
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setBackground(Palette.gradient(Palette.BLUE, Palette.BLUE_DEEP,
+                GradientDrawable.Orientation.TL_BR, dp(24)));
+        hero.setElevation(dp(3));
+        hero.setPadding(dp(20), dp(28), dp(20), dp(26));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        logo.setBackground(Palette.solid(Color.WHITE, dp(22)));
+        logo.setPadding(dp(10), dp(10), dp(10), dp(10));
+        hero.addView(logo, new LinearLayout.LayoutParams(dp(92), dp(92)));
+
+        TextView title = new TextView(this);
+        title.setText("رسالة تك");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 25);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(14), 0, 0);
+        hero.addView(title);
+
+        View accent = new View(this);
+        accent.setBackground(Palette.solid(Palette.MAGENTA, dp(2)));
+        LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(38), dp(3));
+        accentParams.topMargin = dp(9);
+        hero.addView(accent, accentParams);
+
+        TextView sub = new TextView(this);
+        sub.setText("نظام إدارة المبيعات والمخزون");
+        sub.setTextColor(Palette.WHITE_70);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, dp(9), 0, 0);
+        hero.addView(sub);
+
+        return hero;
+    }
+
+    private View buildMenu() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Palette.bordered(Palette.CARD, dp(20), Palette.LINE, dp(1)));
+        card.setElevation(dp(2));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        TextView button = new TextView(this);
+        button.setText("استعلام الأصناف");
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        button.setTypeface(null, Typeface.BOLD);
+        button.setGravity(Gravity.CENTER);
+        button.setBackground(Palette.gradient(Palette.BLUE, Palette.MAGENTA,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        button.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        button.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, MainActivity.class));
+            }
+        });
+        card.addView(button, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56)));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        dividerParams.topMargin = dp(16);
+        card.addView(divider, dividerParams);
+
+        card.addView(infoRow(Palette.BLUE, "ابحث بكود أو باركود الصنف"));
+        card.addView(infoRow(Palette.MAGENTA, "أو باسم الصنف أو المورد"));
+        card.addView(infoRow(Palette.BLUE_INK, "وشاهد سعر البيع والكمية الحالية"));
+
+        return card;
+    }
+
+    private View infoRow(int dotColor, String text) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, 0);
+
+        View dot = new View(this);
+        dot.setBackground(Palette.solid(dotColor, dp(3)));
+        row.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextColor(Palette.MUTED);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelParams.setMarginStart(dp(8));
+        row.addView(label, labelParams);
+
+        return row;
+    }
+}

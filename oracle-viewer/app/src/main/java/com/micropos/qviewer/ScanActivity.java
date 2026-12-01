@@ -24,31 +24,17 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.google.zxing.BarcodeFormat;
-import com.google.zxing.BinaryBitmap;
-import com.google.zxing.DecodeHintType;
-import com.google.zxing.LuminanceSource;
-import com.google.zxing.MultiFormatReader;
-import com.google.zxing.PlanarYUVLuminanceSource;
 import com.google.zxing.Result;
-import com.google.zxing.common.HybridBinarizer;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Live barcode scanner: camera preview + ZXing decode loop.
  * Returns the first decoded code through {@link #EXTRA_CODE}.
  *
- * The preview is portrait while the camera sensor delivers landscape frames, so
- * a barcode in front of the phone is rotated 90 degrees inside the frame.
- * ZXing's PlanarYUVLuminanceSource cannot rotate itself (isRotateSupported()
- * is false), so every frame is decoded upright and again after an explicit
- * 90-degree rotation in both directions. Without that rotation a normal 1D
- * barcode could never be decoded.
+ * The frame itself is handled by {@link BarcodeDecoder}: it offers every
+ * symbology ZXing can read, in both polarities, upright and quarter-turned
+ * either way — so a barcode is read whatever its size, shape or colour.
  */
 public class ScanActivity extends Activity implements SurfaceHolder.Callback, Camera.PreviewCallback {
 
@@ -57,19 +43,18 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private static final int REQ_CAMERA = 201;
     private static final int FOCUS_INTERVAL_MS = 1200;
-    private static final int MAX_PREVIEW_SIDE = 1280;
-    /** Decode the middle of the frame: the barcode guide sits there. */
-    private static final float CROP_RATIO = 0.86f;
+    private static final int MAX_PREVIEW_SIDE = 1920;
 
     private SurfaceView preview;
     private Camera camera;
     private TextView hint;
     private TextView torchButton;
-    private MultiFormatReader reader;
+    private BarcodeDecoder decoder;
 
     private Thread worker;
     private final Object lock = new Object();
     private byte[] pendingFrame;
+    private byte[] frameBuffer;
     private int frameWidth;
     private int frameHeight;
     private boolean busy;
@@ -95,24 +80,9 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(Color.BLACK);
+        getWindow().setStatusBarColor(Palette.BLUE_INK);
 
-        reader = new MultiFormatReader();
-        Map<DecodeHintType, Object> hints = new EnumMap<DecodeHintType, Object>(DecodeHintType.class);
-        List<BarcodeFormat> formats = new ArrayList<BarcodeFormat>();
-        formats.add(BarcodeFormat.EAN_13);
-        formats.add(BarcodeFormat.EAN_8);
-        formats.add(BarcodeFormat.UPC_A);
-        formats.add(BarcodeFormat.UPC_E);
-        formats.add(BarcodeFormat.CODE_128);
-        formats.add(BarcodeFormat.CODE_39);
-        formats.add(BarcodeFormat.CODE_93);
-        formats.add(BarcodeFormat.ITF);
-        formats.add(BarcodeFormat.CODABAR);
-        formats.add(BarcodeFormat.QR_CODE);
-        hints.put(DecodeHintType.POSSIBLE_FORMATS, formats);
-        hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
-        reader.setHints(hints);
+        decoder = new BarcodeDecoder();
 
         setContentView(buildScreen());
 
@@ -157,8 +127,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setBackgroundColor(0xCC000000);
-        bar.setPadding(dp(16), dp(12), dp(16), dp(16));
+        bar.setBackgroundColor(0xE60B1060);
+        bar.setPadding(dp(16), dp(14), dp(16), dp(18));
 
         hint = new TextView(this);
         hint.setText("ضع الباركود داخل الإطار وثبّت الموبايل لحظة");
@@ -173,24 +143,30 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         buttons.setPadding(0, dp(10), 0, 0);
 
         torchButton = new TextView(this);
-        torchButton.setText("إضاءة");
-        torchButton.setTextColor(0xFF7FD4FF);
+        torchButton.setTextColor(Color.WHITE);
         torchButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        torchButton.setTypeface(null, android.graphics.Typeface.BOLD);
         torchButton.setGravity(Gravity.CENTER);
-        torchButton.setPadding(dp(12), dp(8), dp(12), dp(8));
+        torchButton.setPadding(dp(24), dp(10), dp(24), dp(10));
         torchButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 toggleTorch();
             }
         });
-        buttons.addView(torchButton);
+        LinearLayout.LayoutParams torchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        torchParams.setMarginEnd(dp(10));
+        buttons.addView(torchButton, torchParams);
 
         TextView cancel = new TextView(this);
         cancel.setText("إلغاء");
-        cancel.setTextColor(0xFFFFB4A9);
+        cancel.setTextColor(Color.WHITE);
         cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        cancel.setTypeface(null, android.graphics.Typeface.BOLD);
         cancel.setGravity(Gravity.CENTER);
-        cancel.setPadding(dp(12), dp(8), dp(12), dp(8));
+        cancel.setPadding(dp(24), dp(10), dp(24), dp(10));
+        cancel.setBackground(Palette.gradient(Palette.MAGENTA, Palette.MAGENTA_DEEP,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(24)));
         cancel.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 setResult(RESULT_CANCELED);
@@ -200,6 +176,33 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         buttons.addView(cancel);
 
         bar.addView(buttons);
+
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.VERTICAL);
+        topBar.setBackground(Palette.gradient(0xF21830E0, 0xF2111CA8,
+                GradientDrawable.Orientation.LEFT_RIGHT, 0));
+        topBar.setPadding(dp(18), dp(16), dp(18), dp(14));
+
+        TextView topTitle = new TextView(this);
+        topTitle.setText("مسح باركود");
+        topTitle.setTextColor(Color.WHITE);
+        topTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        topTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        topBar.addView(topTitle);
+
+        TextView topSub = new TextView(this);
+        topSub.setText("وجّه الكاميرا نحو الباركود داخل الإطار");
+        topSub.setTextColor(Palette.WHITE_70);
+        topSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        topSub.setPadding(0, dp(3), 0, 0);
+        topBar.addView(topSub);
+
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topParams.gravity = Gravity.TOP;
+        root.addView(topBar, topParams);
+
+        applyTorchStyle();
 
         FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -254,16 +257,51 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         surfaceHolder = holder;
         if (camera != null) {
-            try {
-                camera.setDisplayOrientation(90);
-            } catch (Exception ignored) {
-                // some drivers reject it after startPreview; the default still works
-            }
+            applyDisplayOrientation();
         }
     }
 
     public void surfaceDestroyed(SurfaceHolder holder) {
         releaseCamera();
+    }
+
+    /**
+     * Turns the sensor frame upright for the current screen rotation. The sensor
+     * orientation is a property of the phone (90 on most, 0 on some tablets), so
+     * the rotation is computed instead of assuming a portrait phone.
+     */
+    private void applyDisplayOrientation() {
+        if (camera == null) {
+            return;
+        }
+        try {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(0, info);
+            int degrees;
+            switch (getWindowManager().getDefaultDisplay().getRotation()) {
+                case android.view.Surface.ROTATION_90:
+                    degrees = 90;
+                    break;
+                case android.view.Surface.ROTATION_180:
+                    degrees = 180;
+                    break;
+                case android.view.Surface.ROTATION_270:
+                    degrees = 270;
+                    break;
+                default:
+                    degrees = 0;
+                    break;
+            }
+            int rotation;
+            if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                rotation = (360 - (info.orientation + degrees) % 360) % 360;
+            } else {
+                rotation = (info.orientation - degrees + 360) % 360;
+            }
+            camera.setDisplayOrientation(rotation);
+        } catch (Exception ignored) {
+            // a driver that refuses the value keeps its own preview orientation
+        }
     }
 
     private void openCamera(SurfaceHolder holder) {
@@ -290,7 +328,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
             applyFocusMode(parameters);
             camera.setParameters(parameters);
-            camera.setDisplayOrientation(90);
+            applyDisplayOrientation();
             camera.setPreviewDisplay(holder);
             camera.startPreview();
             camera.setPreviewCallback(this);
@@ -366,10 +404,18 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 parameters.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
             }
             camera.setParameters(parameters);
-            torchButton.setText(torch ? "إطفاء" : "إضاءة");
+            applyTorchStyle();
         } catch (Exception ignored) {
             // setting flash mode during a preview restart is harmless to ignore
         }
+    }
+
+    /** The torch pill: lit magenta while the flash is on, outlined while off. */
+    private void applyTorchStyle() {
+        torchButton.setText(torch ? "إطفاء" : "إضاءة");
+        torchButton.setBackground(torch
+                ? Palette.solid(Palette.MAGENTA, dp(24))
+                : Palette.bordered(0x1FFFFFFF, dp(24), 0x66FFFFFF, dp(1)));
     }
 
     private Camera.Size pickSize(List<Camera.Size> sizes) {
@@ -441,68 +487,28 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 frameWidth = size.width;
                 frameHeight = size.height;
             }
+            // Reuse one buffer instead of copying the frame (up to 3 MB) every
+            // call: the allocations were enough to make the scanner stutter on
+            // garbage collection. The worker never reads it while busy is set.
+            if (frameBuffer == null || frameBuffer.length != data.length) {
+                frameBuffer = new byte[data.length];
+            }
+            System.arraycopy(data, 0, frameBuffer, 0, data.length);
             busy = true;
-            pendingFrame = Arrays.copyOf(data, data.length);
+            pendingFrame = frameBuffer;
             lock.notifyAll();
         }
     }
 
     private void decode(byte[] data, int width, int height) {
         try {
-            int cropWidth = Math.max(16, (int) (width * CROP_RATIO));
-            int cropHeight = Math.max(16, (int) (height * CROP_RATIO));
-            int left = (width - cropWidth) / 2;
-            int top = (height - cropHeight) / 2;
-
-            Result result = tryDecode(new PlanarYUVLuminanceSource(
-                    data, width, height, left, top, cropWidth, cropHeight, false));
-            if (result == null) {
-                result = tryDecode(rotated(data, width, left, top, cropWidth, cropHeight, true));
-            }
-            if (result == null) {
-                result = tryDecode(rotated(data, width, left, top, cropWidth, cropHeight, false));
-            }
-            if (result == null) {
-                // Last resort: the whole frame, in case the barcode is off-centre.
-                result = tryDecode(new PlanarYUVLuminanceSource(
-                        data, width, height, 0, 0, width, height, false));
-            }
+            Result result = decoder.decode(data, width, height);
             if (result != null) {
                 deliver(result);
             }
         } catch (Throwable ignored) {
             // frame too small or not decodable yet: keep scanning
         }
-    }
-
-    private Result tryDecode(LuminanceSource source) {
-        try {
-            return reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(source)));
-        } catch (Exception notFound) {
-            reader.reset();
-            return null;
-        }
-    }
-
-    /**
-     * Rotates the luminance plane of a frame region by 90 degrees.
-     * ZXing's planar source cannot do this itself, and the camera buffer is
-     * always landscape while the barcode is upright on a portrait screen.
-     */
-    private static LuminanceSource rotated(byte[] data, int dataWidth, int left, int top,
-                                           int width, int height, boolean clockwise) {
-        byte[] out = new byte[width * height];
-        for (int y = 0; y < height; y++) {
-            int row = (top + y) * dataWidth + left;
-            for (int x = 0; x < width; x++) {
-                int index = clockwise
-                        ? x * height + (height - 1 - y)
-                        : (width - 1 - x) * height + y;
-                out[index] = data[row + x];
-            }
-        }
-        // A 90-degree turn swaps the sides: the rotated image is height x width.
-        return new PlanarYUVLuminanceSource(out, height, width, 0, 0, height, width, false);
     }
 
     private void deliver(final Result result) {

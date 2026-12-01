@@ -8,7 +8,6 @@ Run:  python build_viewer.py            -> out/items-lookup.apk
 """
 
 import glob
-import math
 import os
 import shutil
 import struct
@@ -47,6 +46,7 @@ CONFIG = {
 }
 
 ICON_SIZES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+ICON_SOURCE = os.path.join(ROOT, "Resala.ico")
 
 # d8 only dexes classes, so every other file in the driver jar (message bundles,
 # errorMap.xml and the charset converters) has to be copied into the APK root to
@@ -59,11 +59,6 @@ def jar_resources(jar):
             if name.startswith("META-INF/"):
                 continue
             yield name, source.read(name)
-
-NAVY = (10, 37, 64)
-WHITE = (255, 255, 255)
-BARS = [3, 1, 1, 2, 1, 3, 1, 2, 2, 1, 3, 1, 1, 2]
-
 
 def _chunk(tag, data):
     return (struct.pack(">I", len(data)) + tag + data
@@ -81,41 +76,136 @@ def _write_png(path, width, height, rows):
         fh.write(png)
 
 
-def make_icon(path, size):
-    """App-mark icon: rounded navy tile with a white barcode in the middle."""
-    radius = size * 0.22
-    total_units = float(sum(BARS))
-    unit = (size * 0.62) / total_units
-    bar_top = size * 0.30
-    bar_bottom = size * 0.70
+def png_pixels(png):
+    """Decode an 8-bit non-interlaced RGB/RGBA PNG into (width, height, rgba rows)."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("icon entry is not a PNG")
+    pos = 8
+    width = height = color = None
+    chunks = []
+    while pos + 8 <= len(png):
+        length = struct.unpack(">I", png[pos:pos + 4])[0]
+        tag = png[pos + 4:pos + 8]
+        body = png[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or color not in (2, 6) or interlace:
+                raise ValueError("unsupported icon PNG format")
+        elif tag == b"IDAT":
+            chunks.append(body)
+        elif tag == b"IEND":
+            break
+    if width is None or not chunks:
+        raise ValueError("icon PNG is incomplete")
 
-    columns = []
-    x = (size - total_units * unit) / 2.0
-    for index, units in enumerate(BARS):
-        columns.append((x, x + units * unit, index % 2 == 0))
-        x += units * unit
-
+    channels = 4 if color == 6 else 3
+    stride = width * channels
+    raw = zlib.decompress(b"".join(chunks))
     rows = []
-    for py in range(size):
+    previous = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        line = bytearray(raw[offset:offset + stride])
+        offset += stride
+        for x in range(stride):
+            left = line[x - channels] if x >= channels else 0
+            up = previous[x]
+            up_left = previous[x - channels] if x >= channels else 0
+            if filter_type == 1:
+                line[x] = (line[x] + left) & 0xFF
+            elif filter_type == 2:
+                line[x] = (line[x] + up) & 0xFF
+            elif filter_type == 3:
+                line[x] = (line[x] + ((left + up) >> 1)) & 0xFF
+            elif filter_type == 4:
+                estimate = left + up - up_left
+                to_left = abs(estimate - left)
+                to_up = abs(estimate - up)
+                to_up_left = abs(estimate - up_left)
+                if to_left <= to_up and to_left <= to_up_left:
+                    line[x] = (line[x] + left) & 0xFF
+                elif to_up <= to_up_left:
+                    line[x] = (line[x] + up) & 0xFF
+                else:
+                    line[x] = (line[x] + up_left) & 0xFF
+        previous = line
+        if channels == 4:
+            rows.append([(line[i], line[i + 1], line[i + 2], line[i + 3])
+                         for i in range(0, stride, 4)])
+        else:
+            rows.append([(line[i], line[i + 1], line[i + 2], 255)
+                         for i in range(0, stride, 3)])
+    return width, height, rows
+
+
+def ico_pixels(path):
+    """Read the largest PNG frame of a Windows .ico file."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    reserved, kind, count = struct.unpack("<HHH", data[:6])
+    if reserved != 0 or kind != 1:
+        raise ValueError("not a Windows icon file: %s" % path)
+    frames = []
+    for index in range(count):
+        entry = data[6 + index * 16:6 + (index + 1) * 16]
+        width, _, _, _, _, _, size, offset = struct.unpack("<BBBBHHII", entry)
+        png = data[offset:offset + size]
+        if png[:8] != b"\x89PNG\r\n\x1a\n":
+            continue        # the older BMP frames are skipped; the PNG ones carry alpha
+        frames.append((width or 256, png))
+    if not frames:
+        raise ValueError("icon has no PNG frame: %s" % path)
+    frames.sort(key=lambda frame: frame[0])
+    return png_pixels(frames[-1][1])
+
+
+_SOURCE_ICON = None
+
+
+def source_icon():
+    """The project's Resala.ico mark, decoded once per build."""
+    global _SOURCE_ICON
+    if _SOURCE_ICON is None:
+        _SOURCE_ICON = ico_pixels(ICON_SOURCE)
+    return _SOURCE_ICON
+
+
+def scale_icon(image, size):
+    """Box-filter the source mark down to one launcher size (alpha-weighted)."""
+    width, height, rows = image
+    scaled = []
+    for y in range(size):
+        top = y * height // size
+        bottom = max(top + 1, (y + 1) * height // size)
         row = []
-        y = py + 0.5
-        for px in range(size):
-            xf = px + 0.5
-            cxp = min(max(xf, radius), size - radius)
-            cyp = min(max(y, radius), size - radius)
-            inside = math.hypot(xf - cxp, y - cyp) <= radius
-            if not inside:
+        for x in range(size):
+            left = x * width // size
+            right = max(left + 1, (x + 1) * width // size)
+            red = green = blue = alpha = pixels = 0
+            for source_y in range(top, bottom):
+                line = rows[source_y]
+                for source_x in range(left, right):
+                    r, g, b, a = line[source_x]
+                    red += r * a
+                    green += g * a
+                    blue += b * a
+                    alpha += a
+                    pixels += 1
+            if alpha:
+                row.append((red // alpha, green // alpha, blue // alpha,
+                            alpha // pixels))
+            else:
                 row.append((0, 0, 0, 0))
-                continue
-            color = NAVY + (255,)
-            if bar_top <= y <= bar_bottom:
-                for start, end, filled in columns:
-                    if filled and start <= xf <= end:
-                        color = WHITE + (255,)
-                        break
-            row.append(color)
-        rows.append(row)
-    _write_png(path, size, size, rows)
+        scaled.append(row)
+    return scaled
+
+
+def make_icon(path, size):
+    """Write one launcher density from the project's Resala.ico mark."""
+    _write_png(path, size, size, scale_icon(source_icon(), size))
 
 
 def run(cmd, what, quiet=True):
@@ -239,7 +329,8 @@ def install(apk):
 
 def main():
     cfg = dict(CONFIG)
-    missing = [tool for tool in (AAPT2, AAPT, ZIPALIGN, APKSIGNER_JAR, D8_JAR, ANDROID_JAR)
+    missing = [tool for tool in (AAPT2, AAPT, ZIPALIGN, APKSIGNER_JAR, D8_JAR, ANDROID_JAR,
+                                 ICON_SOURCE)
                if not os.path.exists(tool)]
     if missing:
         raise SystemExit("Android SDK pieces missing under %s:\n  %s"
