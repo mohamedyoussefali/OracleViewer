@@ -75,6 +75,9 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int frameRotation = 90;
     private boolean torch;
     private boolean autoFocusMode;
+    private long lastSceneCheck;
+    private int darkFrames;
+    private boolean autoTorchTried;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -398,6 +401,55 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
     }
 
+    /**
+     * Watches how much light the sensor gets. A label in a dim corner, or a
+     * lens that sees nothing at all, is the one failure no decoder can fix, so
+     * the screen says which of the two it is and lights the flash by itself.
+     */
+    private void checkScene(byte[] data) {
+        long now = System.currentTimeMillis();
+        if (now - lastSceneCheck < 800) {
+            return;
+        }
+        lastSceneCheck = now;
+
+        int pixels = frameWidth > 0 && frameHeight > 0 ? frameWidth * frameHeight : data.length;
+        int step = Math.max(1, pixels / 3000);
+        long sum = 0;
+        int samples = 0;
+        for (int i = 0; i < pixels && i < data.length; i += step) {
+            sum += data[i] & 0xFF;
+            samples++;
+        }
+        int mean = (int) (sum / Math.max(1, samples));
+
+        if (mean >= 25) {
+            darkFrames = 0;
+            return;
+        }
+        darkFrames++;
+        if (!torch && !autoTorchTried && hasFlash()) {
+            autoTorchTried = true;
+            toggleTorch();
+            hint.setText("الإضاءة ضعيفة — شغّلت الفلاش");
+        } else if (darkFrames >= 4 && darkFrames % 4 == 0) {
+            hint.setText("الكاميرا لا ترى شيئًا — وجّهها نحو اللابل ونظّف العدسة");
+        }
+    }
+
+    private boolean hasFlash() {
+        if (camera == null) {
+            return false;
+        }
+        try {
+            List<String> modes = camera.getParameters().getSupportedFlashModes();
+            return modes != null && (modes.contains(Camera.Parameters.FLASH_MODE_TORCH)
+                    || modes.contains(Camera.Parameters.FLASH_MODE_ON));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private void toggleTorch() {
         if (camera == null) {
             return;
@@ -493,6 +545,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         if (data == null || delivered || cam == null || stopped) {
             return;
         }
+        checkScene(data);
         synchronized (lock) {
             if (busy || pendingFrame != null) {
                 return;
