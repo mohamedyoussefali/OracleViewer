@@ -72,6 +72,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceHolder surfaceHolder;
     private int previewWidth;
     private int previewHeight;
+    private int frameRotation = 90;
     private boolean torch;
     private boolean autoFocusMode;
 
@@ -299,6 +300,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 rotation = (info.orientation - degrees + 360) % 360;
             }
             camera.setDisplayOrientation(rotation);
+            // The decoder needs the same turn: its scan lines must cross the bars.
+            frameRotation = rotation;
         } catch (Exception ignored) {
             // a driver that refuses the value keeps its own preview orientation
         }
@@ -315,11 +318,9 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 return;
             }
             Camera.Parameters parameters = camera.getParameters();
-            Camera.Size best = pickSize(parameters.getSupportedPreviewSizes());
+            Camera.Size best = pickSize(parameters.getSupportedPreviewSizes(), MAX_PREVIEW_SIDE);
             if (best != null) {
                 parameters.setPreviewSize(best.width, best.height);
-                previewWidth = best.width;
-                previewHeight = best.height;
             }
             try {
                 parameters.setPreviewFormat(ImageFormat.NV21);
@@ -327,7 +328,21 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 // NV21 is the default on Android; keep whatever the driver reports
             }
             applyFocusMode(parameters);
-            camera.setParameters(parameters);
+            try {
+                camera.setParameters(parameters);
+            } catch (RuntimeException rejected) {
+                // Drivers that refuse the size/format/focus combination would
+                // otherwise leave the scanner on a black screen: open plainly.
+                parameters = camera.getParameters();
+                best = pickSize(parameters.getSupportedPreviewSizes(), 1280);
+                if (best != null) {
+                    parameters.setPreviewSize(best.width, best.height);
+                }
+                camera.setParameters(parameters);
+            }
+            Camera.Size applied = camera.getParameters().getPreviewSize();
+            previewWidth = applied.width;
+            previewHeight = applied.height;
             applyDisplayOrientation();
             camera.setPreviewDisplay(holder);
             camera.startPreview();
@@ -361,8 +376,12 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            // A label held a few centimetres away often sits outside the range
+            // the continuous mode settles on, so the ticker re-focuses anyway.
+            autoFocusMode = true;
         } else if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+            autoFocusMode = true;
         } else if (modes.contains(Camera.Parameters.FOCUS_MODE_MACRO)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_MACRO);
             autoFocusMode = true;
@@ -418,13 +437,13 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
                 : Palette.bordered(0x1FFFFFFF, dp(24), 0x66FFFFFF, dp(1)));
     }
 
-    private Camera.Size pickSize(List<Camera.Size> sizes) {
+    private Camera.Size pickSize(List<Camera.Size> sizes, int maxSide) {
         if (sizes == null || sizes.isEmpty()) {
             return null;
         }
         Camera.Size chosen = null;
         for (Camera.Size size : sizes) {
-            if (size.width <= MAX_PREVIEW_SIDE && size.height <= MAX_PREVIEW_SIDE) {
+            if (size.width <= maxSide && size.height <= maxSide) {
                 if (chosen == null || size.width * size.height > chosen.width * chosen.height) {
                     chosen = size;
                 }
@@ -502,7 +521,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void decode(byte[] data, int width, int height) {
         try {
-            Result result = decoder.decode(data, width, height);
+            Result result = decoder.decode(data, width, height, frameRotation);
             if (result != null) {
                 deliver(result);
             }

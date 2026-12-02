@@ -17,28 +17,35 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Decodes one camera frame (NV21 luminance) into a barcode.
+ * Reads one camera frame (NV21 luminance) into a barcode.
  *
- * Three things make the raw frame hard to read, and each is handled here:
+ * A camera frame is 1080p, and binarizing all of it for every symbology costs
+ * hundreds of milliseconds — longer than the user holds the label still. So the
+ * frame is worked through the way a hardware scanner does:
  *
- * - The sensor delivers landscape frames while the app is portrait, so a
- *   barcode held upright inside the frame is turned a quarter circle. ZXing's
- *   planar source cannot rotate itself, so the guide area is decoded upright
- *   and then after an explicit 90-degree turn in both directions.
- * - Linear symbologies are read row by row, so the rotation matters; matrix
- *   codes (QR, Data Matrix, Aztec, PDF417, MaxiCode) are found at any angle and
- *   are decoded once per image instead of three times.
- * - A light-on-dark barcode is invisible to a normal binarizer, so the polarity
- *   alternates from frame to frame: every second frame is decoded inverted.
+ * - First a hand-picked set of whole scan lines is swept across the frame
+ *   (a few kilobytes, a few milliseconds). That reads any upright 1D barcode,
+ *   which is what retail labels are.
+ * - Lines are lines: a label held sideways is invisible to them, so every
+ *   other frame is also swept quarter-turned.
+ * - Only when the sweeps find nothing is the full region binarized, and the
+ *   square symbologies (QR, Data Matrix, Aztec, PDF417) are tried every few
+ *   frames, because those need a 2D detector rather than scan lines.
  *
- * Formats: every symbology ZXing can read is offered to the readers — EAN-8/13,
- * UPC-A/E and their add-ons, Code 39/93/128, ITF, Codabar, GS1 DataBar, QR,
- * Data Matrix, Aztec, PDF417 and MaxiCode.
+ * The frame arrives landscape from the sensor; {@code rotation} is the display
+ * rotation the camera already applies, so the sweeps run on an upright image.
+ * Both polarities are tried: thermal labels are sometimes light-on-dark.
  */
 final class BarcodeDecoder {
 
-    /** Decode the middle of the frame first: the barcode guide sits there. */
-    private static final float CROP_RATIO = 0.86f;
+    /** Scan lines swept per pass; the barcode only has to cross one of them. */
+    private static final int SCAN_LINES = 96;
+
+    /** The full-image fallback ignores the outer margin, where no label is read. */
+    private static final float ROI_RATIO = 0.86f;
+
+    private static final int HYBRID = 0;
+    private static final int GLOBAL = 1;
 
     /** Linear symbologies, read along scan lines. */
     private static final List<BarcodeFormat> LINEAR = Arrays.asList(
@@ -54,7 +61,6 @@ final class BarcodeDecoder {
 
     private final MultiFormatReader linearReader;
     private final MultiFormatReader matrixReader;
-    /** Frame counter: it decides which polarity this frame is tried in. */
     private int frame;
 
     BarcodeDecoder() {
@@ -66,89 +72,111 @@ final class BarcodeDecoder {
         Map<DecodeHintType, Object> hints =
                 new EnumMap<DecodeHintType, Object>(DecodeHintType.class);
         hints.put(DecodeHintType.POSSIBLE_FORMATS, formats);
-        // TRY_HARDER scans far more rows of the image, which is what small and
-        // low-contrast labels need.
+        // TRY_HARDER sweeps more scan lines and accepts smaller, softer codes.
         hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
         MultiFormatReader reader = new MultiFormatReader();
         reader.setHints(hints);
         return reader;
     }
 
-    /** Returns the first barcode found in the frame, or null when there is none yet. */
-    Result decode(byte[] data, int width, int height) {
+    /**
+     * Returns the first barcode found in the frame, or null when there is none.
+     *
+     * @param rotation degrees the camera rotates the sensor frame for display
+     */
+    Result decode(byte[] data, int width, int height, int rotation) {
         if (data == null || width < 32 || height < 32) {
             return null;
         }
-        boolean inverted = (frame++ & 1) == 1;
+        frame++;
 
-        int cropWidth = Math.max(16, (int) (width * CROP_RATIO));
-        int cropHeight = Math.max(16, (int) (height * CROP_RATIO));
-        int left = (width - cropWidth) / 2;
-        int top = (height - cropHeight) / 2;
+        int turn = ((rotation % 360) + 360) % 360;
+        boolean quarter = turn == 90 || turn == 270;
+        byte[] upright = quarter ? rotateY(data, width, height, turn) : data;
+        int uprightWidth = quarter ? height : width;
+        int uprightHeight = quarter ? width : height;
 
-        LuminanceSource middle = planar(data, width, height, left, top, cropWidth, cropHeight);
-        LuminanceSource whole = planar(data, width, height, 0, 0, width, height);
+        // Fast path: sweep scan lines, dark-on-light first, then the inverse.
+        Result result = sweep(upright, uprightWidth, uprightHeight, HYBRID, false);
+        if (result == null) {
+            result = sweep(upright, uprightWidth, uprightHeight, HYBRID, true);
+        }
+        if (result == null) {
+            result = sweep(upright, uprightWidth, uprightHeight, GLOBAL, false);
+        }
 
-        Result result = read(matrixReader, middle, inverted);
-        if (result == null) {
-            result = read(matrixReader, whole, inverted);
+        // The label may be held sideways: turn the frame a quarter circle.
+        if (result == null && frame % 2 == 0) {
+            byte[] sideways = rotateY(upright, uprightWidth, uprightHeight, 90);
+            result = sweep(sideways, uprightHeight, uprightWidth, HYBRID, false);
+            if (result == null) {
+                result = sweep(sideways, uprightHeight, uprightWidth, HYBRID, true);
+            }
         }
-        if (result == null) {
-            result = read(linearReader, middle, inverted);
+
+        // Recall pass for small, blurred or faint codes: binarize the whole area.
+        if (result == null && frame % 3 == 1) {
+            LuminanceSource region = region(upright, uprightWidth, uprightHeight);
+            result = read(linearReader, region, false, HYBRID);
+            if (result == null) {
+                result = read(linearReader, region, true, HYBRID);
+            }
+            if (result == null) {
+                result = read(linearReader, region, false, GLOBAL);
+            }
         }
-        if (result == null) {
-            result = read(linearReader,
-                    rotated(data, width, left, top, cropWidth, cropHeight, true), inverted);
-        }
-        if (result == null) {
-            result = read(linearReader,
-                    rotated(data, width, left, top, cropWidth, cropHeight, false), inverted);
-        }
-        // Last resort: a code that sits away from the guide still gets read.
-        if (result == null) {
-            result = read(linearReader, whole, inverted);
-        }
-        if (result == null) {
-            result = read(linearReader, rotated(data, width, 0, 0, width, height, true), inverted);
-        }
-        if (result == null) {
-            result = read(linearReader, rotated(data, width, 0, 0, width, height, false), inverted);
+
+        // Square codes need their own detector, and are rarer than labels.
+        if (result == null && frame % 5 == 2) {
+            result = read(matrixReader, region(upright, uprightWidth, uprightHeight),
+                    false, HYBRID);
         }
         return result;
     }
 
-    /**
-     * One decode attempt in the given polarity. A second binarizer follows when
-     * the first finds nothing: HybridBinarizer is fast and copes with uneven
-     * lighting, GlobalHistogramBinarizer with low contrast.
-     */
-    private static Result read(MultiFormatReader reader, LuminanceSource source, boolean inverted) {
+    /** One scan-line pass over an upright luminance frame. */
+    private Result sweep(byte[] data, int width, int height, int binarizer, boolean inverted) {
+        int step = Math.max(1, height / SCAN_LINES);
+        int count = (height + step - 1) / step;
+        byte[] strip = new byte[width * count];
+        int offset = 0;
+        for (int y = 0; y < height; y += step) {
+            System.arraycopy(data, y * width, strip, offset, width);
+            offset += width;
+        }
+        return read(linearReader, planar(strip, width, count, 0, 0, width, count),
+                inverted, binarizer);
+    }
+
+    private static Result read(MultiFormatReader reader, LuminanceSource source,
+                               boolean inverted, int binarizer) {
         if (source == null) {
             return null;
         }
+        LuminanceSource target = inverted ? new InvertedLuminanceSource(source) : source;
+        BinaryBitmap bitmap = new BinaryBitmap(binarizer == GLOBAL
+                ? new GlobalHistogramBinarizer(target) : new HybridBinarizer(target));
         try {
-            return reader.decodeWithState(bitmap(source, inverted, true));
+            return reader.decodeWithState(bitmap);
         } catch (Exception notFound) {
-            reader.reset();
-        }
-        try {
-            return reader.decodeWithState(bitmap(source, inverted, false));
-        } catch (Exception notFound) {
+            // no code in this image; also covers a malformed frame, which must
+            // not stop the scan loop
             reader.reset();
         }
         return null;
     }
 
-    private static BinaryBitmap bitmap(LuminanceSource source, boolean inverted, boolean hybrid) {
-        LuminanceSource target = inverted ? new InvertedLuminanceSource(source) : source;
-        return hybrid
-                ? new BinaryBitmap(new HybridBinarizer(target))
-                : new BinaryBitmap(new GlobalHistogramBinarizer(target));
+    private static LuminanceSource region(byte[] data, int width, int height) {
+        int regionWidth = Math.max(32, (int) (width * ROI_RATIO));
+        int regionHeight = Math.max(32, (int) (height * ROI_RATIO));
+        return planar(data, width, height,
+                (width - regionWidth) / 2, (height - regionHeight) / 2,
+                regionWidth, regionHeight);
     }
 
     private static LuminanceSource planar(byte[] data, int dataWidth, int dataHeight,
                                           int left, int top, int width, int height) {
-        if (left + width > dataWidth || top + height > dataHeight) {
+        if (left < 0 || top < 0 || left + width > dataWidth || top + height > dataHeight) {
             return null;
         }
         return new PlanarYUVLuminanceSource(
@@ -156,23 +184,34 @@ final class BarcodeDecoder {
     }
 
     /**
-     * Rotates the luminance plane of a frame region by 90 degrees.
-     * ZXing's planar source cannot do this itself, and the camera buffer is
-     * always landscape while the barcode is upright on a portrait screen.
+     * Rotates the luminance plane by a quarter turn. ZXing's planar source
+     * cannot rotate itself and the sensor buffer is always landscape.
      */
-    private static LuminanceSource rotated(byte[] data, int dataWidth, int left, int top,
-                                           int width, int height, boolean clockwise) {
+    private static byte[] rotateY(byte[] data, int width, int height, int degrees) {
         byte[] out = new byte[width * height];
-        for (int y = 0; y < height; y++) {
-            int row = (top + y) * dataWidth + left;
-            for (int x = 0; x < width; x++) {
-                int index = clockwise
-                        ? x * height + (height - 1 - y)
-                        : (width - 1 - x) * height + y;
-                out[index] = data[row + x];
+        if (degrees == 180) {
+            for (int y = 0; y < height; y++) {
+                int row = y * width;
+                int target = (height - 1 - y) * width;
+                for (int x = 0; x < width; x++) {
+                    out[target + width - 1 - x] = data[row + x];
+                }
+            }
+        } else if (degrees == 90) {
+            for (int y = 0; y < height; y++) {
+                int row = y * width;
+                for (int x = 0; x < width; x++) {
+                    out[x * height + height - 1 - y] = data[row + x];
+                }
+            }
+        } else {
+            for (int y = 0; y < height; y++) {
+                int row = y * width;
+                for (int x = 0; x < width; x++) {
+                    out[(width - 1 - x) * height + y] = data[row + x];
+                }
             }
         }
-        // A 90-degree turn swaps the sides: the rotated image is height x width.
-        return new PlanarYUVLuminanceSource(out, height, width, 0, 0, height, width, false);
+        return out;
     }
 }
