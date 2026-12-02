@@ -376,12 +376,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
-            // A label held a few centimetres away often sits outside the range
-            // the continuous mode settles on, so the ticker re-focuses anyway.
-            autoFocusMode = true;
         } else if (modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
-            autoFocusMode = true;
         } else if (modes.contains(Camera.Parameters.FOCUS_MODE_MACRO)) {
             parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_MACRO);
             autoFocusMode = true;
