@@ -23,3 +23,7 @@ micropos.apk_Decompiler.com.zip
 
 # agent metadata
 .freebuff/
+
+# local environment + Python virtualenv used for the Playwright/Browserless tool
+.env
+.venv/
