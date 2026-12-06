@@ -307,108 +307,54 @@ public class HomeActivity extends Activity {
         secondDividerParams.topMargin = dp(16);
         card.addView(secondDivider, secondDividerParams);
 
-        TextView payment = new TextView(this);
-        payment.setText("صرف نقدية للموردين");
-        payment.setTextColor(Color.WHITE);
-        payment.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
-        payment.setTypeface(null, Typeface.BOLD);
-        payment.setGravity(Gravity.CENTER);
-        payment.setBackground(Palette.gradient(Palette.MAGENTA, Palette.MAGENTA_DEEP,
+        TextView inquiry = new TextView(this);
+        inquiry.setText("استعلام مورد");
+        inquiry.setTextColor(Color.WHITE);
+        inquiry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        inquiry.setTypeface(null, Typeface.BOLD);
+        inquiry.setGravity(Gravity.CENTER);
+        inquiry.setBackground(Palette.gradient(Palette.MAGENTA, Palette.MAGENTA_DEEP,
                 GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
-        payment.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        payment.setOnClickListener(new View.OnClickListener() {
+        inquiry.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        inquiry.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                startActivity(new Intent(HomeActivity.this, SupplierPaymentActivity.class));
+                startActivity(new Intent(HomeActivity.this, SupplierInquiryActivity.class));
             }
         });
-        LinearLayout.LayoutParams paymentParams = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams inquiryParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        paymentParams.topMargin = dp(16);
-        card.addView(payment, paymentParams);
+        inquiryParams.topMargin = dp(16);
+        card.addView(inquiry, inquiryParams);
 
-        card.addView(infoRow(Palette.MAGENTA, "ابحث باسم المورد أو بكوده"));
-        card.addView(infoRow(Palette.BLUE, "وسجّل دفعة نقدية على حسابه"));
+        card.addView(infoRow(Palette.MAGENTA, "الموردون • صرف نقدية • كشف حساب • أذون صرف"));
 
-        View thirdDivider = new View(this);
-        thirdDivider.setBackgroundColor(Palette.LINE);
-        LinearLayout.LayoutParams thirdDividerParams = new LinearLayout.LayoutParams(
+        View fifthDivider = new View(this);
+        fifthDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams fifthDividerParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        thirdDividerParams.topMargin = dp(16);
-        card.addView(thirdDivider, thirdDividerParams);
+        fifthDividerParams.topMargin = dp(16);
+        card.addView(fifthDivider, fifthDividerParams);
 
-        TextView statement = new TextView(this);
-        statement.setText("كشف حساب المورد");
-        statement.setTextColor(Palette.BLUE);
-        statement.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-        statement.setTypeface(null, Typeface.BOLD);
-        statement.setGravity(Gravity.CENTER);
-        statement.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.BLUE, dp(1)));
-        statement.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        statement.setOnClickListener(new View.OnClickListener() {
+        TextView customerInquiry = new TextView(this);
+        customerInquiry.setText("استعلام عميل");
+        customerInquiry.setTextColor(Color.WHITE);
+        customerInquiry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        customerInquiry.setTypeface(null, Typeface.BOLD);
+        customerInquiry.setGravity(Gravity.CENTER);
+        customerInquiry.setBackground(Palette.gradient(Palette.BLUE, Palette.BLUE_INK,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        customerInquiry.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        customerInquiry.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                startActivity(new Intent(HomeActivity.this, SupplierStatementActivity.class));
+                startActivity(new Intent(HomeActivity.this, CustomerInquiryActivity.class));
             }
         });
-        LinearLayout.LayoutParams statementParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        statementParams.topMargin = dp(16);
-        card.addView(statement, statementParams);
+        LinearLayout.LayoutParams customerInquiryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        customerInquiryParams.topMargin = dp(16);
+        card.addView(customerInquiry, customerInquiryParams);
 
-        card.addView(infoRow(Palette.BLUE, "حركات المورد ورصيده والدفعات السابقة"));
-
-        View supplierDivider = new View(this);
-        supplierDivider.setBackgroundColor(Palette.LINE);
-        LinearLayout.LayoutParams supplierDividerParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        supplierDividerParams.topMargin = dp(16);
-        card.addView(supplierDivider, supplierDividerParams);
-
-        TextView suppliers = new TextView(this);
-        suppliers.setText("الموردون");
-        suppliers.setTextColor(Palette.MAGENTA_DEEP);
-        suppliers.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-        suppliers.setTypeface(null, Typeface.BOLD);
-        suppliers.setGravity(Gravity.CENTER);
-        suppliers.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.MAGENTA, dp(1)));
-        suppliers.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        suppliers.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(HomeActivity.this, SuppliersActivity.class));
-            }
-        });
-        LinearLayout.LayoutParams suppliersParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        suppliersParams.topMargin = dp(16);
-        card.addView(suppliers, suppliersParams);
-
-        card.addView(infoRow(Palette.MAGENTA, "أضف موردًا جديدًا أو ابحث وعدّل واحذف"));
-
-        View fourthDivider = new View(this);
-        fourthDivider.setBackgroundColor(Palette.LINE);
-        LinearLayout.LayoutParams fourthDividerParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
-        fourthDividerParams.topMargin = dp(16);
-        card.addView(fourthDivider, fourthDividerParams);
-
-        TextView vouchers = new TextView(this);
-        vouchers.setText("أذون صرف النقدية");
-        vouchers.setTextColor(Palette.MAGENTA_DEEP);
-        vouchers.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-        vouchers.setTypeface(null, Typeface.BOLD);
-        vouchers.setGravity(Gravity.CENTER);
-        vouchers.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.MAGENTA, dp(1)));
-        vouchers.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
-        vouchers.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                startActivity(new Intent(HomeActivity.this, CashPaymentsActivity.class));
-            }
-        });
-        LinearLayout.LayoutParams vouchersParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        vouchersParams.topMargin = dp(16);
-        card.addView(vouchers, vouchersParams);
-
-        card.addView(infoRow(Palette.MAGENTA, "ابحث عن إذن الصرف السابق وعدّله أو احذفه"));
+        card.addView(infoRow(Palette.BLUE, "العملاء • وارد نقدية • كشف حساب • أذون وارد"));
 
         return card;
     }

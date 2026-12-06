@@ -1,12 +1,18 @@
 package com.micropos.qviewer;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.ContactsContract;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -37,6 +43,12 @@ import java.util.Locale;
 public class SupplierFormActivity extends Activity {
 
     static final String EXTRA_CODE = "supplier_code";
+
+    // request code لاختيار kontakt من الهاتف
+    private static final int REQ_PICK_CONTACT = 101;
+
+    // request code للصلاحية لقراءة سجل الهاتف
+    private static final int REQ_CONTACT_PERMISSION = 102;
 
     private int editCode;
 
@@ -221,6 +233,8 @@ public class SupplierFormActivity extends Activity {
         nameBox = field("اسم المورد", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, SupplierBook.MAX_NAME, false);
         card.addView(formRow("الاسم", nameBox));
+
+        card.addView(contactPickerRow());
 
         addressBox = field("العنوان (اختياري)", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, SupplierBook.MAX_ADDRESS, false);
@@ -521,6 +535,38 @@ public class SupplierFormActivity extends Activity {
         return footer;
     }
 
+    /** Row with the "bring from contacts" button under the name field. */
+    private View contactPickerRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = dp(10);
+        row.setLayoutParams(rowParams);
+
+        TextView spacer = new TextView(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 0.32f));
+
+        TextView pick = new TextView(this);
+        pick.setText("📇 جلب الاسم والرقم من سجل الهاتف");
+        pick.setTextColor(Palette.BLUE);
+        pick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        pick.setTypeface(null, Typeface.BOLD);
+        pick.setGravity(Gravity.CENTER);
+        pick.setPadding(dp(10), dp(9), dp(10), dp(9));
+        pick.setBackground(Palette.bordered(Palette.FIELD, dp(11), Palette.LINE, dp(1)));
+        pick.setClickable(true);
+        pick.setContentDescription("اختيار اسم المورد ورقمه من سجل الهاتف");
+        pick.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                pickFromContacts();
+            }
+        });
+
+        row.addView(pick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.68f));
+        return row;
+    }
+
     private void applyStatus() {
         if (status == null) {
             return;
@@ -625,7 +671,7 @@ public class SupplierFormActivity extends Activity {
                         if (code == null) {
                             Toast.makeText(SupplierFormActivity.this,
                                     "تعذر قراءة الكود التالي من قاعدة البيانات",
-                                    Toast.LENGTH_LONG).show();
+                                            Toast.LENGTH_LONG).show();
                             return;
                         }
                         codeBox.setText(String.valueOf(code));
@@ -634,6 +680,83 @@ public class SupplierFormActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** Pick a contact from the phone book and fill name and phone fields. */
+    private void pickFromContacts() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && checkSelfPermission(Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.READ_CONTACTS},
+                    REQ_CONTACT_PERMISSION);
+            return;
+        }
+        launchContactPicker();
+    }
+
+    /** Launch the contacts picker intent (phone-only). */
+    private void launchContactPicker() {
+        Intent pick = new Intent(Intent.ACTION_PICK,
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+        pick.setType(ContactsContract.CommonDataKinds.Phone.CONTENT_TYPE);
+        try {
+            startActivityForResult(pick, REQ_PICK_CONTACT);
+        } catch (Exception error) {
+            Toast.makeText(this, "لا يوجد تطبيق لسجل الهاتف", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_CONTACT_PERMISSION) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                launchContactPicker();
+            } else {
+                Toast.makeText(this, "الصلاحية مطلوبة لقراءة الأسماء والأرقام", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_CONTACT || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (uri == null) {
+            return;
+        }
+        String name = "";
+        String phone = "";
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[]{                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                name = cursor.getString(0);
+                phone = cursor.getString(1);
+            }
+        } catch (Exception error) {
+            // fall through to the toast below
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        if ((name == null || name.trim().length() == 0)
+                && (phone == null || phone.trim().length() == 0)) {
+            Toast.makeText(this, "تعذر قراءة بيانات جهة الاتصال", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (name != null && name.trim().length() > 0) {
+            nameBox.setText(name.trim());
+            nameBox.setSelection(nameBox.getText().length());
+        }
+        if (phone != null && phone.trim().length() > 0) {
+            phoneBox.setText(phone.trim());
+            phoneBox.setSelection(phoneBox.getText().length());
+        }
+        Toast.makeText(this, "تم جلب الاسم والرقم من سجل الهاتف", Toast.LENGTH_SHORT).show();
     }
 
     private void save() {

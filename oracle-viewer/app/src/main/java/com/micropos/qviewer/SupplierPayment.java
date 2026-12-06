@@ -167,6 +167,7 @@ public final class SupplierPayment {
                             + " WHERE c.CV_ID = t.CV_ID AND c.CV_TYPE = 1) AS CV_NAME"
                             + " FROM " + schema() + ".TRANSACTIONS t"
                             + " WHERE t.TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " AND t.CV_TYPE = 1"
                             + " ORDER BY t.TRANS_NO DESC");
             try {
                 ResultSet rs = statement.executeQuery();
@@ -199,6 +200,7 @@ public final class SupplierPayment {
                             + " WHERE c.CV_ID = t.CV_ID AND c.CV_TYPE = 1) AS CV_NAME"
                             + " FROM " + schema() + ".TRANSACTIONS t"
                             + " WHERE t.TRANS_NO = ? AND t.TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " AND t.CV_TYPE = 1"
                             + " AND t.TRANS_WSID = ?");
             try {
                 statement.setInt(1, documentNo);

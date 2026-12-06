@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -486,6 +487,90 @@ public class SuppliersActivity extends Activity {
         }
     }
 
+    /** Opens the phone dialer on the supplier's number; the call stays the user's choice. */
+    private void dial(String raw) {
+        String number = dialNumber(raw);
+        if (number.length() == 0) {
+            Toast.makeText(this, "لا يوجد رقم تليفون لهذا المورد", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number)));
+        } catch (Exception error) {
+            Toast.makeText(this, "تعذر فتح شاشة الاتصال", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Opens the supplier's chat in WhatsApp, on the phone that has it installed. */
+    private void sendWhatsapp(String raw) {
+        String number = whatsappNumber(raw);
+        if (number.length() < 8) {
+            Toast.makeText(this, "رقم التليفون غير صالح لواتساب", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://wa.me/" + number)));
+        } catch (Exception error) {
+            Toast.makeText(this, "تعذر فتح واتساب — تأكد من تثبيت التطبيق",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Digits only for the dialer, keeping a typed leading +. */
+    private static String dialNumber(String raw) {
+        String number = digits(raw);
+        if (number.length() == 0) {
+            return "";
+        }
+        String text = raw == null ? "" : raw.trim();
+        return text.startsWith("+") ? "+" + number : number;
+    }
+
+    /**
+     * The number WhatsApp expects: digits with the country code. A local
+     * Egyptian number (0 followed by 10 digits, or 10 digits) becomes 20…,
+     * and a typed 00 prefix is dropped.
+     */
+    private static String whatsappNumber(String raw) {
+        String number = digits(raw);
+        if (number.startsWith("00")) {
+            number = number.substring(2);
+        }
+        if (number.length() == 0) {
+            return "";
+        }
+        if (number.startsWith("20")) {
+            return number;
+        }
+        if (number.startsWith("0")) {
+            return "20" + number.substring(1);
+        }
+        if (number.length() == 10) {
+            return "20" + number;
+        }
+        return number;
+    }
+
+    /** Every digit of the value, with Arabic-Indic digits folded to 0-9. */
+    private static String digits(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                out.append(ch);
+            } else if (ch >= '\u0660' && ch <= '\u0669') {
+                out.append((char) ('0' + (ch - '\u0660')));
+            } else if (ch >= '\u06F0' && ch <= '\u06F9') {
+                out.append((char) ('0' + (ch - '\u06F0')));
+            }
+        }
+        return out.toString();
+    }
+
     private class ListAdapter extends BaseAdapter {
 
         private List<SupplierBook.Entry> items = new ArrayList<SupplierBook.Entry>();
@@ -565,6 +650,47 @@ public class SuppliersActivity extends Activity {
                 contact.setPadding(0, dp(3), 0, dp(8));
                 card.addView(contact);
 
+                LinearLayout reach = new LinearLayout(SuppliersActivity.this);
+                reach.setId(7008);
+                reach.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams reachParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                reachParams.bottomMargin = dp(6);
+                card.addView(reach, reachParams);
+
+                TextView call = new TextView(SuppliersActivity.this);
+                call.setId(7009);
+                call.setText("اتصال");
+                call.setTextColor(Palette.GREEN);
+                call.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                call.setTypeface(null, Typeface.BOLD);
+                call.setGravity(Gravity.CENTER);
+                call.setBackground(Palette.bordered(Palette.GREEN_TINT, dp(10),
+                        Palette.GREEN, dp(1)));
+                call.setPadding(0, dp(8), 0, dp(8));
+                call.setClickable(true);
+                call.setContentDescription("الاتصال بالمورد");
+                LinearLayout.LayoutParams callParams = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                callParams.setMarginEnd(dp(8));
+                reach.addView(call, callParams);
+
+                TextView whatsapp = new TextView(SuppliersActivity.this);
+                whatsapp.setId(7010);
+                whatsapp.setText("واتساب");
+                whatsapp.setTextColor(Palette.GREEN);
+                whatsapp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                whatsapp.setTypeface(null, Typeface.BOLD);
+                whatsapp.setGravity(Gravity.CENTER);
+                whatsapp.setBackground(Palette.bordered(Palette.GREEN_TINT, dp(10),
+                        Palette.GREEN, dp(1)));
+                whatsapp.setPadding(0, dp(8), 0, dp(8));
+                whatsapp.setClickable(true);
+                whatsapp.setContentDescription("إرسال واتساب للمورد");
+                reach.addView(whatsapp, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
                 LinearLayout actions = new LinearLayout(SuppliersActivity.this);
                 actions.setOrientation(LinearLayout.HORIZONTAL);
                 card.addView(actions);
@@ -610,6 +736,9 @@ public class SuppliersActivity extends Activity {
             TextView contact = (TextView) holder.findViewById(7005);
             TextView edit = (TextView) holder.findViewById(7006);
             TextView remove = (TextView) holder.findViewById(7007);
+            LinearLayout reach = (LinearLayout) holder.findViewById(7008);
+            TextView call = (TextView) holder.findViewById(7009);
+            TextView whatsapp = (TextView) holder.findViewById(7010);
 
             name.setText(supplier.name);
             meta.setText("كود " + supplier.code + "  \u2022  " + supplier.kindLabel()
@@ -658,6 +787,23 @@ public class SuppliersActivity extends Activity {
             }
             contact.setText(contactText);
             contact.setVisibility(contactText.length() > 0 ? View.VISIBLE : View.GONE);
+
+            final String reachable = supplier.phone.length() > 0
+                    ? supplier.phone : supplier.phone2;
+            boolean hasNumber = reachable.trim().length() > 0;
+            reach.setVisibility(hasNumber ? View.VISIBLE : View.GONE);
+            if (hasNumber) {
+                call.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        dial(reachable);
+                    }
+                });
+                whatsapp.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        sendWhatsapp(reachable);
+                    }
+                });
+            }
 
             edit.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
