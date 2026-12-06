@@ -44,7 +44,7 @@ public final class UpdateManager {
     private static final String PREFS = "updater_prefs";
     private static final String KEY_LAST_CHECK = "last_check";
 
-    private static final long CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
+    private static final long CHECK_INTERVAL_MS = 0L;
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
