@@ -40,6 +40,18 @@
             android:launchMode="singleTop" />
 
         <activity
+            android:name=".SupplierPaymentActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".SupplierPickerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"

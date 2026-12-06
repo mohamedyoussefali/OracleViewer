@@ -221,6 +221,35 @@ public class HomeActivity extends Activity {
         card.addView(infoRow(Palette.MAGENTA, "أو باسم الصنف أو المورد"));
         card.addView(infoRow(Palette.BLUE_INK, "وشاهد سعر البيع والكمية الحالية"));
 
+        View secondDivider = new View(this);
+        secondDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams secondDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        secondDividerParams.topMargin = dp(16);
+        card.addView(secondDivider, secondDividerParams);
+
+        TextView payment = new TextView(this);
+        payment.setText("صرف نقدية للموردين");
+        payment.setTextColor(Color.WHITE);
+        payment.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        payment.setTypeface(null, Typeface.BOLD);
+        payment.setGravity(Gravity.CENTER);
+        payment.setBackground(Palette.gradient(Palette.MAGENTA, Palette.MAGENTA_DEEP,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        payment.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        payment.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, SupplierPaymentActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams paymentParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        paymentParams.topMargin = dp(16);
+        card.addView(payment, paymentParams);
+
+        card.addView(infoRow(Palette.MAGENTA, "ابحث باسم المورد أو بكوده"));
+        card.addView(infoRow(Palette.BLUE, "وسجّل دفعة نقدية على حسابه"));
+
         return card;
     }
 
