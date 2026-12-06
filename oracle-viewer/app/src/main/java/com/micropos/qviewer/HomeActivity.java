@@ -250,6 +250,33 @@ public class HomeActivity extends Activity {
         card.addView(infoRow(Palette.MAGENTA, "ابحث باسم المورد أو بكوده"));
         card.addView(infoRow(Palette.BLUE, "وسجّل دفعة نقدية على حسابه"));
 
+        View thirdDivider = new View(this);
+        thirdDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams thirdDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        thirdDividerParams.topMargin = dp(16);
+        card.addView(thirdDivider, thirdDividerParams);
+
+        TextView statement = new TextView(this);
+        statement.setText("كشف حساب المورد");
+        statement.setTextColor(Palette.BLUE);
+        statement.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        statement.setTypeface(null, Typeface.BOLD);
+        statement.setGravity(Gravity.CENTER);
+        statement.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.BLUE, dp(1)));
+        statement.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        statement.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, SupplierStatementActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams statementParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        statementParams.topMargin = dp(16);
+        card.addView(statement, statementParams);
+
+        card.addView(infoRow(Palette.BLUE, "حركات المورد ورصيده والدفعات السابقة"));
+
         return card;
     }
 

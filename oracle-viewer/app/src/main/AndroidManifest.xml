@@ -46,6 +46,12 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".SupplierStatementActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".SupplierPickerActivity"
             android:exported="false"
             android:screenOrientation="portrait"
