@@ -139,9 +139,26 @@ public final class UpdateManager {
         } else {
             b = new Notification.Builder(ctx);
         }
+        int appIcon = ctx.getApplicationInfo().icon;
+        try {
+            android.graphics.drawable.Drawable d =
+                    ctx.getPackageManager().getApplicationIcon(ctx.getPackageName());
+            android.graphics.Bitmap bmp = null;
+            if (d instanceof android.graphics.drawable.BitmapDrawable) {
+                bmp = ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+            } else if (d != null && d.getIntrinsicWidth() > 0 && d.getIntrinsicHeight() > 0) {
+                bmp = android.graphics.Bitmap.createBitmap(
+                        d.getIntrinsicWidth(), d.getIntrinsicHeight(),
+                        android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+                d.setBounds(0, 0, c.getWidth(), c.getHeight());
+                d.draw(c);
+            }
+            if (bmp != null) b.setLargeIcon(bmp);
+        } catch (Throwable ignored) { }
         b.setContentTitle("فيه تحديث جديد")
          .setContentText("الإصدار " + version)
-         .setSmallIcon(android.R.drawable.stat_sys_download)
+         .setSmallIcon(appIcon != 0 ? appIcon : android.R.drawable.stat_sys_download)
          .setContentIntent(pi)
          .setAutoCancel(true);
         if (Build.VERSION.SDK_INT >= 16) {
