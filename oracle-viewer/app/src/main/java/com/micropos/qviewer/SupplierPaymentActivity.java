@@ -41,10 +41,19 @@ import java.util.Locale;
  * supplier is chosen by code or by searching the name, then the amount and a
  * note. Saving writes one TRANSACTIONS row (see {@link SupplierPayment}) and
  * the supplier account gains the payment immediately.
+ *
+ * The same form edits an existing payment when it is opened with
+ * {@link #EXTRA_DOCUMENT}: it starts from the saved values and saves with an
+ * UPDATE instead of an INSERT.
  */
 public class SupplierPaymentActivity extends Activity {
 
     private static final int REQ_PICK = 301;
+
+    /** Set to a payment's document number to open the form in edit mode. */
+    static final String EXTRA_DOCUMENT = "payment_document";
+    /** The box that owns that document; defaults to this app's box. */
+    static final String EXTRA_WSID = "payment_wsid";
 
     private TextView documentView;
     private TextView dateView;
@@ -62,6 +71,9 @@ public class SupplierPaymentActivity extends Activity {
     private Supplier selected;
     private Date date = new Date();
     private int documentNo;
+    /** 0 for a new payment; the document number when editing an existing one. */
+    private int editDocument;
+    private int editWsid = SupplierPayment.WORKSTATION;
     private boolean loading;
     private boolean saving;
     private String loadError;
@@ -79,8 +91,18 @@ public class SupplierPaymentActivity extends Activity {
         getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
+        editDocument = getIntent().getIntExtra(EXTRA_DOCUMENT, 0);
+        editWsid = getIntent().getIntExtra(EXTRA_WSID, SupplierPayment.WORKSTATION);
+
         setContentView(buildScreen());
         loadForm();
+        if (editMode()) {
+            loadVoucher();
+        }
+    }
+
+    private boolean editMode() {
+        return editDocument > 0;
     }
 
     private int dp(float value) {
@@ -137,14 +159,16 @@ public class SupplierPaymentActivity extends Activity {
         line.addView(titles, titlesParams);
 
         TextView title = new TextView(this);
-        title.setText("صرف نقدية للموردين");
+        title.setText(editMode() ? "تعديل إذن صرف نقدية" : "صرف نقدية للموردين");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         title.setTypeface(null, Typeface.BOLD);
         titles.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("دفعة نقدية تُسجَّل على حساب المورد");
+        sub.setText(editMode()
+                ? "إذن رقم " + editDocument + " — عدّل البيانات ثم احفظ"
+                : "دفعة نقدية تُسجَّل على حساب المورد");
         sub.setMaxLines(1);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setTextColor(Palette.WHITE_70);
@@ -464,7 +488,7 @@ public class SupplierPaymentActivity extends Activity {
         footer.addView(statusRow);
 
         saveButton = new TextView(this);
-        saveButton.setText("حفظ الصرف");
+        saveButton.setText(editMode() ? "حفظ التعديل" : "حفظ الصرف");
         saveButton.setTextColor(Color.WHITE);
         saveButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         saveButton.setTypeface(null, Typeface.BOLD);
@@ -472,7 +496,8 @@ public class SupplierPaymentActivity extends Activity {
         saveButton.setBackground(Palette.gradient(Palette.BLUE, Palette.MAGENTA,
                 GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
         saveButton.setClickable(true);
-        saveButton.setContentDescription("حفظ صرف النقدية");
+        saveButton.setContentDescription(
+                editMode() ? "حفظ تعديل إذن الصرف" : "حفظ صرف النقدية");
         saveButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 save();
@@ -529,8 +554,8 @@ public class SupplierPaymentActivity extends Activity {
                         if (rows != null) {
                             suppliers.clear();
                             suppliers.addAll(rows);
-                            documentNo = number;
-                            documentView.setText(String.valueOf(number));
+                            documentNo = editMode() ? editDocument : number;
+                            documentView.setText(String.valueOf(documentNo));
                             loadError = null;
                             resolveTypedCode();
                         } else {
@@ -541,6 +566,61 @@ public class SupplierPaymentActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** Reads the payment being edited and fills the form with its values. */
+    private void loadVoucher() {
+        new Thread(new Runnable() {
+            public void run() {
+                SupplierPayment.Voucher loaded = null;
+                Throwable failure = null;
+                try {
+                    loaded = SupplierPayment.voucher(editDocument, editWsid);
+                } catch (Throwable error) {
+                    failure = error;
+                }
+                final SupplierPayment.Voucher voucher = loaded;
+                final Throwable error = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (voucher != null) {
+                            fill(voucher);
+                            return;
+                        }
+                        Toast.makeText(SupplierPaymentActivity.this,
+                                error != null
+                                        ? "تعذر تحميل الإذن: "
+                                        + SupplierPayment.describe(error)
+                                        : "الإذن رقم " + editDocument + " غير موجود",
+                                Toast.LENGTH_LONG).show();
+                        finish();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void fill(SupplierPayment.Voucher voucher) {
+        date = voucher.date == null ? new Date() : voucher.date;
+        dateView.setText(dateFormat.format(date));
+
+        Supplier supplier = new Supplier(voucher.supplierCode, voucher.supplierName);
+        for (Supplier row : suppliers) {
+            if (row.code == voucher.supplierCode) {
+                supplier = row;
+                break;
+            }
+        }
+        bindingCode = true;
+        codeBox.setText(String.valueOf(voucher.supplierCode));
+        codeBox.setSelection(codeBox.getText().length());
+        bindingCode = false;
+        setSupplier(voucher.supplierCode > 0 ? supplier : null,
+                voucher.supplierCode > 0 ? null : "الإذن غير مرتبط بمورد");
+
+        amountBox.setText(String.format(Locale.US, "%.2f", voucher.amount));
+        notesBox.setText(voucher.notes);
+        successView.setVisibility(View.GONE);
     }
 
     /** Re-reads only the document number, after a payment was saved. */
@@ -580,7 +660,9 @@ public class SupplierPaymentActivity extends Activity {
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.BLUE, dp(3)));
         } else {
-            status.setText("رقم المستند التالي " + documentNo + "  •  جاهز للحفظ");
+            status.setText(editMode()
+                    ? "إذن رقم " + documentNo + "  •  جاهز لتعديل البيانات"
+                    : "رقم المستند التالي " + documentNo + "  •  جاهز للحفظ");
             status.setTextColor(Palette.MUTED);
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.GREEN, dp(3)));
@@ -688,6 +770,9 @@ public class SupplierPaymentActivity extends Activity {
         final double paid = Math.rint(amount * 100) / 100;
         final String notes = notesBox.getText().toString().trim();
         final Date paidOn = date;
+        final boolean editing = editMode();
+        final int editingDocument = editDocument;
+        final int editingWsid = editWsid;
 
         saving = true;
         successView.setVisibility(View.GONE);
@@ -697,26 +782,51 @@ public class SupplierPaymentActivity extends Activity {
             public void run() {
                 int document = 0;
                 Throwable failure = null;
+                boolean found = true;
                 try {
-                    document = SupplierPayment.save(supplierCode, paidOn, paid, notes);
+                    if (editing) {
+                        found = SupplierPayment.update(editingDocument, editingWsid,
+                                supplierCode, paidOn, paid, notes);
+                        document = editingDocument;
+                    } else {
+                        document = SupplierPayment.save(supplierCode, paidOn, paid, notes);
+                    }
                 } catch (Throwable error) {
                     failure = error;
                 }
                 final int saved = document;
                 final Throwable error = failure;
+                final boolean missing = !found;
                 runOnUiThread(new Runnable() {
                     public void run() {
                         saving = false;
                         if (error != null) {
                             applyStatus();
-                            status.setText("لم يتم حفظ الصرف");
+                            status.setText(editing ? "لم يتم حفظ التعديل" : "لم يتم حفظ الصرف");
                             status.setTextColor(Palette.TEXT);
-                            statusDetail.setText(OracleSource.describeError(error));
+                            statusDetail.setText(SupplierPayment.describe(error));
                             statusDetail.setVisibility(View.VISIBLE);
                             statusDot.setBackground(Palette.solid(Palette.RED, dp(3)));
                             Toast.makeText(SupplierPaymentActivity.this,
-                                    "لم يتم الحفظ: " + OracleSource.describeError(error),
+                                    "لم يتم الحفظ: " + SupplierPayment.describe(error),
                                     Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (missing) {
+                            Toast.makeText(SupplierPaymentActivity.this,
+                                    "الإذن لم يعد موجودًا — حدّث القائمة",
+                                    Toast.LENGTH_LONG).show();
+                            finish();
+                            return;
+                        }
+                        if (editing) {
+                            Toast.makeText(SupplierPaymentActivity.this,
+                                    "تم حفظ تعديل الإذن رقم " + saved
+                                            + " للمورد «" + supplierName + "» بمبلغ "
+                                            + Item.amount(paid) + " ج.م",
+                                    Toast.LENGTH_LONG).show();
+                            setResult(RESULT_OK);
+                            finish();
                             return;
                         }
                         documentNo = saved + 1;

@@ -5,9 +5,11 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 
 /**
@@ -30,8 +32,10 @@ import java.util.Properties;
  * USER_NAME is not a real user of the box, or when TRANS_WSID belongs to
  * another box, which is why the workstation and the user are fixed below.
  *
- * Nothing is deleted or updated: one INSERT in one transaction, so the
- * supplier account gains exactly one payment or nothing at all.
+ * A payment is inserted, updated or deleted in one transaction, so the
+ * supplier account gains exactly the movement that was saved and nothing else.
+ * The POS's own audit trigger writes an UPDATE/DELETE row to CONTROLS, and a
+ * posted document (POSTED = 'T') is refused by TRIG_LOCK_POSTED.
  */
 public final class SupplierPayment {
 
@@ -39,8 +43,8 @@ public final class SupplierPayment {
     private static final int TYPE_CASH_PAYMENT = 5;
     /** The name the POS itself writes for that type. */
     private static final String PAYMENT_NAME = "صرف نقدية";
-    /** The box (workstation) the payments belong to; all shop users share box 1. */
-    private static final int WORKSTATION = 1;
+    /** The box (workstation) this app books new payments on; all shop users share box 1. */
+    public static final int WORKSTATION = 1;
     /** Preferred USERS.USER_ID; TRIG_LOCK_POSTED rejects a row without a real user. */
     private static final String PREFERRED_USER = "admin";
     /** Default note, the word the POS puts on its own cash payments. */
@@ -58,6 +62,169 @@ public final class SupplierPayment {
 
     private static String schema() {
         return DbConfig.owner(DbConfig.OWNERS[0]);
+    }
+
+    /**
+     * One saved cash payment: the list row, and the values the edit form
+     * starts from. The amount is FINAL_NET (the field the payment is booked
+     * with), falling back to TRANS_TOT_ITEMS for older rows.
+     */
+    public static final class Voucher {
+        public final int documentNo;
+        /** The box that owns the row; a document is TRANS_NO + TYPE + WSID. */
+        public final int wsid;
+        public final Date date;
+        public final double amount;
+        public final String notes;
+        public final int supplierCode;
+        public final String supplierName;
+
+        Voucher(int documentNo, int wsid, Date date, double amount, String notes,
+                int supplierCode, String supplierName) {
+            this.documentNo = documentNo;
+            this.wsid = wsid;
+            this.date = date;
+            this.amount = amount;
+            this.notes = notes == null ? "" : notes.trim();
+            this.supplierCode = supplierCode;
+            this.supplierName = supplierName == null ? "" : supplierName.trim();
+        }
+
+        /** True when the term is part of the number, supplier, amount, date or note. */
+        public boolean matches(String term) {
+            String wanted = normalize(term);
+            if (wanted.length() == 0) {
+                return true;
+            }
+            if (String.valueOf(documentNo).contains(wanted)) {
+                return true;
+            }
+            if (String.valueOf(supplierCode).contains(wanted)) {
+                return true;
+            }
+            if (supplierName.toLowerCase(Locale.US).contains(wanted)) {
+                return true;
+            }
+            if (notes.toLowerCase(Locale.US).contains(wanted)) {
+                return true;
+            }
+            if (date != null) {
+                SimpleDateFormat format = new SimpleDateFormat("dd/MM/yyyy", Locale.US);
+                if (format.format(date).contains(wanted)) {
+                    return true;
+                }
+            }
+            String digits = digitsOnly(wanted);
+            return digits.length() > 0
+                    && (digitsOnly(Item.money(amount)).contains(digits)
+                    || digitsOnly(Item.amount(amount)).contains(digits));
+        }
+
+        /** Arabic-Indic and Persian digits become plain digits, as in the amount parser. */
+        private static String normalize(String raw) {
+            if (raw == null) {
+                return "";
+            }
+            StringBuilder value = new StringBuilder();
+            for (int i = 0; i < raw.length(); i++) {
+                char ch = raw.charAt(i);
+                if (ch >= '\u0660' && ch <= '\u0669') {
+                    value.append((char) ('0' + (ch - '\u0660')));
+                } else if (ch >= '\u06F0' && ch <= '\u06F9') {
+                    value.append((char) ('0' + (ch - '\u06F0')));
+                } else if (ch == '\u066B') {
+                    value.append('.');
+                } else if (ch == '\u066C') {
+                    // Arabic thousands separator
+                } else {
+                    value.append(ch);
+                }
+            }
+            return value.toString().trim().toLowerCase(Locale.US);
+        }
+
+        private static String digitsOnly(String value) {
+            StringBuilder digits = new StringBuilder();
+            for (int i = 0; i < value.length(); i++) {
+                char ch = value.charAt(i);
+                if ((ch >= '0' && ch <= '9') || ch == '.') {
+                    digits.append(ch);
+                }
+            }
+            return digits.toString();
+        }
+    }
+
+    /** Every saved cash payment, newest document first, with its supplier's name. */
+    public static List<Voucher> vouchers() throws Exception {
+        Connection connection = connect();
+        try {
+            PreparedStatement statement = connection.prepareStatement(
+                    "SELECT t.TRANS_NO, t.TRANS_WSID, t.TRANS_DATE,"
+                            + " NVL(t.FINAL_NET, 0) AS NET, NVL(t.TRANS_TOT_ITEMS, 0) AS TOT,"
+                            + " t.TRANS_NOTES, NVL(t.CV_ID, 0) AS CV,"
+                            + " (SELECT MAX(c.CV_NAME) FROM " + schema() + ".CUSTOMERS_VENDORS c"
+                            + " WHERE c.CV_ID = t.CV_ID AND c.CV_TYPE = 1) AS CV_NAME"
+                            + " FROM " + schema() + ".TRANSACTIONS t"
+                            + " WHERE t.TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " ORDER BY t.TRANS_NO DESC");
+            try {
+                ResultSet rs = statement.executeQuery();
+                List<Voucher> rows = new ArrayList<Voucher>();
+                try {
+                    while (rs.next()) {
+                        rows.add(readVoucher(rs));
+                    }
+                } finally {
+                    rs.close();
+                }
+                return rows;
+            } finally {
+                statement.close();
+            }
+        } finally {
+            connection.close();
+        }
+    }
+
+    /** One payment by its document key, or null when it no longer exists. */
+    public static Voucher voucher(int documentNo, int wsid) throws Exception {
+        Connection connection = connect();
+        try {
+            PreparedStatement statement = connection.prepareStatement(
+                    "SELECT t.TRANS_NO, t.TRANS_WSID, t.TRANS_DATE,"
+                            + " NVL(t.FINAL_NET, 0) AS NET, NVL(t.TRANS_TOT_ITEMS, 0) AS TOT,"
+                            + " t.TRANS_NOTES, NVL(t.CV_ID, 0) AS CV,"
+                            + " (SELECT MAX(c.CV_NAME) FROM " + schema() + ".CUSTOMERS_VENDORS c"
+                            + " WHERE c.CV_ID = t.CV_ID AND c.CV_TYPE = 1) AS CV_NAME"
+                            + " FROM " + schema() + ".TRANSACTIONS t"
+                            + " WHERE t.TRANS_NO = ? AND t.TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " AND t.TRANS_WSID = ?");
+            try {
+                statement.setInt(1, documentNo);
+                statement.setInt(2, wsid);
+                ResultSet rs = statement.executeQuery();
+                try {
+                    return rs.next() ? readVoucher(rs) : null;
+                } finally {
+                    rs.close();
+                }
+            } finally {
+                statement.close();
+            }
+        } finally {
+            connection.close();
+        }
+    }
+
+    private static Voucher readVoucher(ResultSet rs) throws SQLException {
+        double amount = rs.getDouble("NET");
+        if (Math.abs(amount) < 0.005) {
+            amount = rs.getDouble("TOT");
+        }
+        return new Voucher(rs.getInt("TRANS_NO"), rs.getInt("TRANS_WSID"),
+                rs.getTimestamp("TRANS_DATE"), amount, rs.getString("TRANS_NOTES"),
+                rs.getInt("CV"), rs.getString("CV_NAME"));
     }
 
     /** Every supplier account (CV_TYPE = 1), alphabetically by name. */
@@ -120,13 +287,7 @@ public final class SupplierPayment {
      * @return the document number that was saved
      */
     public static int save(int supplierCode, Date date, double amount, String notes) throws Exception {
-        String note = notes == null ? "" : notes.trim();
-        if (note.length() > MAX_NOTES) {
-            note = note.substring(0, MAX_NOTES);
-        }
-        if (note.length() == 0) {
-            note = DEFAULT_NOTES;
-        }
+        String note = cleanNotes(notes);
 
         Connection connection = connect();
         try {
@@ -150,6 +311,106 @@ public final class SupplierPayment {
         } finally {
             connection.close();
         }
+    }
+
+    /**
+     * Changes an existing payment and commits it: date, supplier, amount and
+     * note. The document number and the row's user are left alone, so the
+     * POS audit trigger (CONTROLS) records only the fields that really changed.
+     *
+     * @return true when the row was found and updated
+     */
+    public static boolean update(int documentNo, int wsid, int supplierCode,
+                                 Date date, double amount, String notes) throws Exception {
+        String note = cleanNotes(notes);
+
+        Connection connection = connect();
+        try {
+            connection.setAutoCommit(false);
+            PreparedStatement statement = connection.prepareStatement(
+                    "UPDATE " + schema() + ".TRANSACTIONS SET TRANS_DATE = TRUNC(?),"
+                            + " TRANS_TOT_ITEMS = ?, TRANS_NET_ITEMS = ?, FINAL_NET = ?,"
+                            + " CV_ID = ?, TRANS_NOTES = ?"
+                            + " WHERE TRANS_NO = ? AND TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " AND TRANS_WSID = ?");
+            try {
+                statement.setDate(1, new java.sql.Date(date.getTime()));
+                statement.setDouble(2, amount);
+                statement.setDouble(3, amount);
+                statement.setDouble(4, amount);
+                statement.setInt(5, supplierCode);
+                statement.setString(6, note);
+                statement.setInt(7, documentNo);
+                statement.setInt(8, wsid);
+                int rows = statement.executeUpdate();
+                connection.commit();
+                return rows > 0;
+            } catch (SQLException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                statement.close();
+            }
+        } finally {
+            connection.close();
+        }
+    }
+
+    /**
+     * Removes a payment and commits it, so the supplier account loses it.
+     *
+     * @return true when the row was found and deleted
+     */
+    public static boolean delete(int documentNo, int wsid) throws Exception {
+        Connection connection = connect();
+        try {
+            connection.setAutoCommit(false);
+            PreparedStatement statement = connection.prepareStatement(
+                    "DELETE FROM " + schema() + ".TRANSACTIONS"
+                            + " WHERE TRANS_NO = ? AND TRANS_TYPE = " + TYPE_CASH_PAYMENT
+                            + " AND TRANS_WSID = ?");
+            try {
+                statement.setInt(1, documentNo);
+                statement.setInt(2, wsid);
+                int rows = statement.executeUpdate();
+                connection.commit();
+                return rows > 0;
+            } catch (SQLException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                statement.close();
+            }
+        } finally {
+            connection.close();
+        }
+    }
+
+    /** The note to store: trimmed, capped, and the POS's default when empty. */
+    private static String cleanNotes(String notes) {
+        String note = notes == null ? "" : notes.trim();
+        if (note.length() > MAX_NOTES) {
+            note = note.substring(0, MAX_NOTES);
+        }
+        return note.length() == 0 ? DEFAULT_NOTES : note;
+    }
+
+    /** A readable reason, including the POS's refusal of posted documents. */
+    public static String describe(Throwable error) {
+        SQLException sql = error instanceof SQLException ? (SQLException) error : null;
+        while (sql != null) {
+            if (sql.getErrorCode() == 20002) {
+                String message = sql.getMessage() == null ? "" : sql.getMessage();
+                if (message.contains("delete")) {
+                    return "الإذن مرحَّل في الكاشير ولا يمكن حذفه";
+                }
+                if (message.contains("update")) {
+                    return "الإذن مرحَّل في الكاشير ولا يمكن تعديله";
+                }
+            }
+            sql = sql.getNextException();
+        }
+        return OracleSource.describeError(error);
     }
 
     private static void insert(Connection connection, int documentNo, int supplierCode,

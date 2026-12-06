@@ -17,6 +17,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -120,11 +121,19 @@ public class HomeActivity extends Activity {
         root.setBackgroundColor(Palette.BG);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        root.addView(buildHero(), cardParams(dp(14), dp(14), dp(14), 0));
-        root.addView(buildMenu(), cardParams(dp(14), dp(12), dp(14), 0));
+        // The menu grew past a short screen, so it scrolls instead of clipping.
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
 
-        View spacer = new View(this);
-        root.addView(spacer, new LinearLayout.LayoutParams(
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        content.addView(buildHero(), cardParams(dp(14), dp(14), dp(14), 0));
+        content.addView(buildMenu(), cardParams(dp(14), dp(12), dp(14), 0));
+        scroll.addView(content);
+
+        root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView footer = new TextView(this);
@@ -276,6 +285,33 @@ public class HomeActivity extends Activity {
         card.addView(statement, statementParams);
 
         card.addView(infoRow(Palette.BLUE, "حركات المورد ورصيده والدفعات السابقة"));
+
+        View fourthDivider = new View(this);
+        fourthDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams fourthDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        fourthDividerParams.topMargin = dp(16);
+        card.addView(fourthDivider, fourthDividerParams);
+
+        TextView vouchers = new TextView(this);
+        vouchers.setText("أذون صرف النقدية");
+        vouchers.setTextColor(Palette.MAGENTA_DEEP);
+        vouchers.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        vouchers.setTypeface(null, Typeface.BOLD);
+        vouchers.setGravity(Gravity.CENTER);
+        vouchers.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.MAGENTA, dp(1)));
+        vouchers.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        vouchers.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, CashPaymentsActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams vouchersParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        vouchersParams.topMargin = dp(16);
+        card.addView(vouchers, vouchersParams);
+
+        card.addView(infoRow(Palette.MAGENTA, "ابحث عن إذن الصرف السابق وعدّله أو احذفه"));
 
         return card;
     }
