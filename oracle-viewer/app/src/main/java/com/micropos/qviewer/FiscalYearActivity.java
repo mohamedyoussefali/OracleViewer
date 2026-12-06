@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import com.micropos.qviewer.update.UpdateManager;
+
 /**
  * First screen of the app: every fiscal year (Oracle schema) found on the
  * server, read automatically, with the last used one preselected.
@@ -60,6 +62,7 @@ public class FiscalYearActivity extends Activity {
         changeMode = getIntent().getBooleanExtra(EXTRA_CHANGE, false);
 
         setContentView(buildScreen());
+        UpdateManager.checkForUpdate(this, false);
         load();
     }
 
