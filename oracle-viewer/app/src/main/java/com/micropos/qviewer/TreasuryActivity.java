@@ -113,7 +113,7 @@ public class TreasuryActivity extends Activity {
         line.addView(titles, titlesParams);
 
         TextView title = new TextView(this);
-        title.setText("الخزينة");
+        title.setText("استعلام خزينة");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         title.setTypeface(null, Typeface.BOLD);

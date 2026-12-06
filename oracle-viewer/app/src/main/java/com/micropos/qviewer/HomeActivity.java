@@ -364,7 +364,7 @@ public class HomeActivity extends Activity {
         card.addView(treasuryDivider, treasuryDividerParams);
 
         TextView treasury = new TextView(this);
-        treasury.setText("الخزينة");
+        treasury.setText("استعلام خزينة");
         treasury.setTextColor(Color.WHITE);
         treasury.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
         treasury.setTypeface(null, Typeface.BOLD);

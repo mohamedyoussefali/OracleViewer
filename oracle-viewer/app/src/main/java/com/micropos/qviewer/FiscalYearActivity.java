@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-import com.micropos.qviewer.update.UpdateManager;
+
 
 /**
  * First screen of the app: every fiscal year (Oracle schema) found on the
@@ -30,7 +30,7 @@ import com.micropos.qviewer.update.UpdateManager;
  * Opened as the launcher it continues to {@link HomeActivity}; opened with
  * {@link #EXTRA_CHANGE} from the home screen it only returns the new choice.
  */
-public class FiscalYearActivity extends Activity {
+public class FiscalYearActivity extends Activity implements Runnable {
 
     /** Set when the screen is opened from Home to switch the active year. */
     public static final String EXTRA_CHANGE = "change_year";
@@ -62,7 +62,9 @@ public class FiscalYearActivity extends Activity {
         changeMode = getIntent().getBooleanExtra(EXTRA_CHANGE, false);
 
         setContentView(buildScreen());
-        UpdateManager.checkForUpdate(this, false);
+        // Run the updater on a background thread via reflection; D8 keeps the
+        // reflection calls when they live in a Runnable.run() entry point.
+        new Thread(this).start();
         load();
     }
 
@@ -241,6 +243,18 @@ public class FiscalYearActivity extends Activity {
         bar.addView(refresh);
 
         return bar;
+    }
+
+    @Override
+    public void run() {
+        try {
+            Class<?> updater = Class.forName("com.micropos.qviewer.update.UpdateManager");
+            java.lang.reflect.Method check = updater.getMethod("checkForUpdate",
+                    android.app.Activity.class, boolean.class);
+            check.invoke(null, this, Boolean.FALSE);
+        } catch (Throwable t) {
+            android.util.Log.w("AppUpdater", "reflection check failed: " + t);
+        }
     }
 
     private void load() {
