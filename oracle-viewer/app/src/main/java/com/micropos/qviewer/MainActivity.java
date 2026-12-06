@@ -96,7 +96,8 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
 
-        rows = Item.fromSnapshot(this);
+        DbConfig.init(this);
+        rows = snapshotRows();
 
         setContentView(buildScreen());
         runSearch("");
@@ -391,7 +392,11 @@ public class MainActivity extends Activity {
         adapter.setRows(found);
         String count = String.format(Locale.US, "%d نتيجة", found.size());
         if (loadError != null) {
-            status.setText(count + (live ? "  •  آخر بيانات محفوظة" : "  •  نسخة محلية"));
+            String suffix = live ? "  •  آخر بيانات محفوظة"
+                    : (DbConfig.supportsSnapshot()
+                            ? "  •  نسخة محلية"
+                            : "  •  لا توجد بيانات محفوظة لهذه السنة");
+            status.setText(count + suffix);
             status.setTextColor(Palette.TEXT);
             statusDetail.setText("تعذر التحديث: " + loadError);
             statusDetail.setVisibility(View.VISIBLE);
@@ -466,7 +471,7 @@ public class MainActivity extends Activity {
                             loadError = OracleSource.describeError(error);
                             if (!live || rows.isEmpty()) {
                                 live = false;
-                                rows = Item.fromSnapshot(MainActivity.this);
+                                rows = snapshotRows();
                             }
                             runSearch(searchBox.getText().toString());
                         }
@@ -474,6 +479,12 @@ public class MainActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** The packaged rows belong to S2026 only; other years start empty offline. */
+    private List<Item> snapshotRows() {
+        return DbConfig.supportsSnapshot()
+                ? Item.fromSnapshot(this) : new ArrayList<Item>();
     }
 
     private void startScan() {

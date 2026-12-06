@@ -108,7 +108,7 @@ public final class SupplierStatement {
     }
 
     private static String schema() {
-        return DbConfig.owner(DbConfig.OWNERS[0]);
+        return DbConfig.owner(DbConfig.active());
     }
 
     public static Statement load(int supplierCode) throws Exception {

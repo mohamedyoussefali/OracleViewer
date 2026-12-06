@@ -33,11 +33,14 @@ import java.util.List;
 public class HomeActivity extends Activity {
 
     private static final int REQ_NOTIFICATIONS = 201;
+    private static final int REQ_YEAR = 202;
     /** The stock is re-read on a re-open only after this long, so returning
      *  from the lookup screen does not query Oracle again. */
     private static final long LOW_STOCK_STALE_MS = 60000;
 
     private List<Item> lowStock = new ArrayList<Item>();
+    private TextView yearLabel;
+    private TextView yearSub;
     private boolean loadingLowStock;
     private long lowStockLoadedAt;
     private int lowStockToken;
@@ -50,6 +53,7 @@ public class HomeActivity extends Activity {
         getWindow().setStatusBarColor(Palette.BLUE_INK);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
+        DbConfig.init(this);
         setContentView(buildScreen());
         askNotificationPermission();
     }
@@ -93,7 +97,8 @@ public class HomeActivity extends Activity {
                 try {
                     result = LowStock.rows(OracleSource.load());
                 } catch (Throwable error) {
-                    result = LowStock.rows(Item.fromSnapshot(HomeActivity.this));
+                    result = LowStock.rows(DbConfig.supportsSnapshot()
+                            ? Item.fromSnapshot(HomeActivity.this) : new ArrayList<Item>());
                 }
                 final List<Item> rows = result;
                 runOnUiThread(new Runnable() {
@@ -130,6 +135,7 @@ public class HomeActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         content.addView(buildHero(), cardParams(dp(14), dp(14), dp(14), 0));
+        content.addView(buildYearChip(), cardParams(dp(14), dp(10), dp(14), 0));
         content.addView(buildMenu(), cardParams(dp(14), dp(12), dp(14), 0));
         scroll.addView(content);
 
@@ -145,6 +151,70 @@ public class HomeActivity extends Activity {
         root.addView(footer);
 
         return root;
+    }
+
+    /** The active fiscal year, with the whole screen's data following it. */
+    private View buildYearChip() {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.LINE, dp(1)));
+        chip.setPadding(dp(14), dp(10), dp(14), dp(10));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setContentDescription("تغيير السنة المالية");
+
+        View dot = new View(this);
+        dot.setBackground(Palette.solid(Palette.MAGENTA, dp(3)));
+        chip.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+
+        yearLabel = new TextView(this);
+        yearLabel.setText("السنة المالية " + FiscalYears.label(DbConfig.active()));
+        yearLabel.setTextColor(Palette.TEXT);
+        yearLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        yearLabel.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelParams.setMarginStart(dp(8));
+        chip.addView(yearLabel, labelParams);
+
+        yearSub = new TextView(this);
+        yearSub.setText(DbConfig.active() + "  \u2022  تغيير");
+        yearSub.setTextColor(Palette.BLUE);
+        yearSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        yearSub.setTypeface(null, Typeface.BOLD);
+        chip.addView(yearSub);
+
+        chip.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivityForResult(new Intent(HomeActivity.this, FiscalYearActivity.class)
+                        .putExtra(FiscalYearActivity.EXTRA_CHANGE, true), REQ_YEAR);
+            }
+        });
+        return chip;
+    }
+
+    private void refreshYearChip() {
+        if (yearLabel != null) {
+            yearLabel.setText("السنة المالية " + FiscalYears.label(DbConfig.active()));
+        }
+        if (yearSub != null) {
+            yearSub.setText(DbConfig.active() + "  \u2022  تغيير");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_YEAR || resultCode != RESULT_OK) {
+            return;
+        }
+        DbConfig.init(this);
+        refreshYearChip();
+        // The alert belongs to the year that was open; read it again for the new one.
+        lowStock.clear();
+        lowStockLoadedAt = 0;
+        refreshLowStock();
     }
 
     private LinearLayout.LayoutParams cardParams(int left, int top, int right, int bottom) {

@@ -102,29 +102,14 @@ public final class OracleSource {
                 + ") WHERE ROWNUM <= " + limit;
     }
 
-    /** Loads every item row from the first schema that has any. */
+    /** Loads every item row from the fiscal year currently chosen. */
     public static List<Item> load() throws Exception {
         return load(DEFAULT_LIMIT);
     }
 
     public static List<Item> load(int limit) throws Exception {
         Class.forName("oracle.jdbc.driver.OracleDriver");
-
-        Exception failure = null;
-        for (String schema : DbConfig.OWNERS) {
-            try {
-                List<Item> rows = loadSchema(schema, limit);
-                if (!rows.isEmpty()) {
-                    return rows;
-                }
-            } catch (Exception error) {
-                failure = error;
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
-        return new ArrayList<Item>();
+        return loadSchema(DbConfig.active(), limit);
     }
 
     private static List<Item> loadSchema(String schema, int limit) throws Exception {

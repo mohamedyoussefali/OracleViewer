@@ -52,7 +52,9 @@ public class LowStockActivity extends Activity {
         getWindow().setStatusBarColor(Palette.BLUE_INK);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        rows = LowStock.rows(Item.fromSnapshot(this));
+        DbConfig.init(this);
+        rows = LowStock.rows(DbConfig.supportsSnapshot()
+                ? Item.fromSnapshot(this) : new ArrayList<Item>());
 
         setContentView(buildScreen());
         applyRows();
@@ -314,7 +316,9 @@ public class LowStockActivity extends Activity {
                             loading = false;
                             loadError = OracleSource.describeError(error);
                             if (!live) {
-                                rows = LowStock.rows(Item.fromSnapshot(LowStockActivity.this));
+                                rows = LowStock.rows(DbConfig.supportsSnapshot()
+                                        ? Item.fromSnapshot(LowStockActivity.this)
+                                        : new ArrayList<Item>());
                             }
                             applyRows();
                         }

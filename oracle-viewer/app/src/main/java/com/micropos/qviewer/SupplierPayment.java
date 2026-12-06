@@ -61,7 +61,7 @@ public final class SupplierPayment {
     }
 
     private static String schema() {
-        return DbConfig.owner(DbConfig.OWNERS[0]);
+        return DbConfig.owner(DbConfig.active());
     }
 
     /**
