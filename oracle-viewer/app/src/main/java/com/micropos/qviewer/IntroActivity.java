@@ -45,6 +45,8 @@ public class IntroActivity extends Activity {
 
         setContentView(buildScreen());
 
+        com.micropos.qviewer.update.UpdateScheduler.schedule(this);
+
         handler.postDelayed(new Runnable() {
             @Override public void run() {
                 goNext();

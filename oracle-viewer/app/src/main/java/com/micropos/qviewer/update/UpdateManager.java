@@ -3,6 +3,10 @@ package com.micropos.qviewer.update;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -88,6 +92,63 @@ public final class UpdateManager {
                 }
             }
         });
+    }
+
+    public static void checkInBackground(final Context ctx) {
+        try {
+            Release rel = fetchLatestRelease();
+            if (rel == null) return;
+
+            final String remote = stripPrefix(rel.tag);
+            String current = currentVersionName(ctx);
+            if (!isNewer(remote, current)) return;
+
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String lastNotified = prefs.getString("last_notified", "");
+            if (remote.equals(lastNotified)) return;
+            prefs.edit().putString("last_notified", remote).apply();
+
+            showNotification(ctx, remote, rel.notes);
+        } catch (Throwable t) {
+            Log.w(TAG, "background check failed: " + t);
+        }
+    }
+
+    private static void showNotification(Context ctx, String version, String notes) {
+        NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (!nm.areNotificationsEnabled()) return;
+
+        String channelId = "app_updates";
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(
+                    channelId, "App updates", NotificationManager.IMPORTANCE_DEFAULT);
+            nm.createNotificationChannel(ch);
+        }
+
+        Intent i = new Intent(ctx, com.micropos.qviewer.FiscalYearActivity.class);
+        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(ctx, 0, i, flags);
+
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            b = new Notification.Builder(ctx, channelId);
+        } else {
+            b = new Notification.Builder(ctx);
+        }
+        b.setContentTitle("فيه تحديث جديد")
+         .setContentText("الإصدار " + version)
+         .setSmallIcon(android.R.drawable.stat_sys_download)
+         .setContentIntent(pi)
+         .setAutoCancel(true);
+        if (Build.VERSION.SDK_INT >= 16) {
+            b.setStyle(new Notification.BigTextStyle()
+                    .bigText(notes == null ? "" : notes.trim()));
+        }
+        nm.notify(1002, b.build());
     }
 
     private static String stripPrefix(String tag) {
