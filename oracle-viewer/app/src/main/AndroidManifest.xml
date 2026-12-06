@@ -129,6 +129,11 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".TreasuryActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".CustomerPickerActivity"
             android:exported="false"
             android:screenOrientation="portrait"

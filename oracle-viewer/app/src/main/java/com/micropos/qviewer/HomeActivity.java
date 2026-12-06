@@ -356,6 +356,34 @@ public class HomeActivity extends Activity {
 
         card.addView(infoRow(Palette.BLUE, "العملاء • وارد نقدية • كشف حساب • أذون وارد"));
 
+        View treasuryDivider = new View(this);
+        treasuryDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams treasuryDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        treasuryDividerParams.topMargin = dp(16);
+        card.addView(treasuryDivider, treasuryDividerParams);
+
+        TextView treasury = new TextView(this);
+        treasury.setText("الخزينة");
+        treasury.setTextColor(Color.WHITE);
+        treasury.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        treasury.setTypeface(null, Typeface.BOLD);
+        treasury.setGravity(Gravity.CENTER);
+        treasury.setBackground(Palette.gradient(Palette.BLUE_INK, Palette.BLUE,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        treasury.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        treasury.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, TreasuryActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams treasuryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        treasuryParams.topMargin = dp(16);
+        card.addView(treasury, treasuryParams);
+
+        card.addView(infoRow(Palette.BLUE_INK, "إجمالي النقد في الصندوق • اختيار من خزنة إلى خزنة"));
+
         return card;
     }
 
