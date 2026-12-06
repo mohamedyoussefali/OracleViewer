@@ -356,6 +356,33 @@ public class HomeActivity extends Activity {
 
         card.addView(infoRow(Palette.BLUE, "حركات المورد ورصيده والدفعات السابقة"));
 
+        View supplierDivider = new View(this);
+        supplierDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams supplierDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        supplierDividerParams.topMargin = dp(16);
+        card.addView(supplierDivider, supplierDividerParams);
+
+        TextView suppliers = new TextView(this);
+        suppliers.setText("الموردون");
+        suppliers.setTextColor(Palette.MAGENTA_DEEP);
+        suppliers.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        suppliers.setTypeface(null, Typeface.BOLD);
+        suppliers.setGravity(Gravity.CENTER);
+        suppliers.setBackground(Palette.bordered(Palette.CARD, dp(14), Palette.MAGENTA, dp(1)));
+        suppliers.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        suppliers.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, SuppliersActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams suppliersParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        suppliersParams.topMargin = dp(16);
+        card.addView(suppliers, suppliersParams);
+
+        card.addView(infoRow(Palette.MAGENTA, "أضف موردًا جديدًا أو ابحث وعدّل واحذف"));
+
         View fourthDivider = new View(this);
         fourthDivider.setBackgroundColor(Palette.LINE);
         LinearLayout.LayoutParams fourthDividerParams = new LinearLayout.LayoutParams(

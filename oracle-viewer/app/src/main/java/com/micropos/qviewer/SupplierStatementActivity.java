@@ -1,13 +1,17 @@
 package com.micropos.qviewer;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -22,7 +26,9 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -67,6 +73,8 @@ public class SupplierStatementActivity extends Activity {
     private TextView balanceValue;
     private TextView balanceNote;
     private ListAdapter adapter;
+    private Button printButton;
+    private Button shareButton;
     private final TextView[] chips = new TextView[FILTER_LABELS.length];
 
     private SupplierStatement.Statement statement;
@@ -153,6 +161,7 @@ public class SupplierStatementActivity extends Activity {
         root.addView(accent, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
 
+        root.addView(buildActions());
         root.addView(buildSearchBar());
         root.addView(buildFilters());
         root.addView(buildSummary());
@@ -266,6 +275,121 @@ public class SupplierStatementActivity extends Activity {
         params.setMarginStart(dp(10));
         back.setLayoutParams(params);
         return back;
+    }
+
+    /** Print the account, or send it as a PDF (WhatsApp and any other app). */
+    private View buildActions() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(2));
+
+        printButton = actionButton("طباعة كشف الحساب", Palette.BLUE);
+        printButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                printStatement();
+            }
+        });
+        LinearLayout.LayoutParams printParams = new LinearLayout.LayoutParams(
+                0, dp(40), 1f);
+        printParams.setMarginEnd(dp(8));
+        row.addView(printButton, printParams);
+
+        shareButton = actionButton("إرسال PDF (واتساب)", Palette.MAGENTA_DEEP);
+        shareButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                shareStatement();
+            }
+        });
+        row.addView(shareButton, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        return row;
+    }
+
+    private Button actionButton(String label, int color) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        button.setTextColor(color);
+        button.setTypeface(null, Typeface.BOLD);
+        button.setBackground(Palette.bordered(Palette.CARD, dp(12), Palette.LINE, dp(1)));
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setEnabled(false);
+        button.setAlpha(0.45f);
+        return button;
+    }
+
+    private void printStatement() {
+        if (statement == null) {
+            return;
+        }
+        PrintManager manager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+        if (manager == null) {
+            toast("خدمة الطباعة غير متاحة على هذا الجهاز");
+            return;
+        }
+        PrintAttributes attributes = new PrintAttributes.Builder()
+                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                .build();
+        String year = DbConfig.active();
+        manager.print(StatementPdf.jobName(statement, year),
+                new StatementPdf.Adapter(this, statement, year), attributes);
+    }
+
+    private void shareStatement() {
+        if (statement == null) {
+            return;
+        }
+        final SupplierStatement.Statement snapshot = statement;
+        final String year = DbConfig.active();
+        toast("جارٍ تجهيز ملف PDF …");
+        new Thread(new Runnable() {
+            public void run() {
+                File file = null;
+                String failure = null;
+                try {
+                    file = StatementPdf.save(SupplierStatementActivity.this, snapshot, year);
+                } catch (Throwable error) {
+                    failure = OracleSource.describeError(error);
+                }
+                final File saved = file;
+                final String problem = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (saved == null) {
+                            toast("تعذر إنشاء ملف PDF: " + problem);
+                            return;
+                        }
+                        sendPdf(saved, snapshot);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** Hands the PDF to the share sheet, where WhatsApp is the usual choice. */
+    private void sendPdf(File file, SupplierStatement.Statement snapshot) {
+        Uri uri = StatementFiles.uriFor(file);
+        String name = StatementPdf.displayName(snapshot);
+
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/pdf");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.putExtra(Intent.EXTRA_SUBJECT, "كشف حساب " + name);
+        send.putExtra(Intent.EXTRA_TEXT, "كشف حساب المورد " + name
+                + " (كود " + snapshot.code + ")  •  السنة المالية " + DbConfig.active()
+                + "\nالرصيد المستحق: " + Item.amount(snapshot.balance()) + " ج.م");
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        try {
+            startActivity(Intent.createChooser(send, "إرسال كشف الحساب"));
+        } catch (Throwable error) {
+            toast("لا يوجد تطبيق على الجهاز يمكنه إرسال PDF");
+        }
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private View buildSearchBar() {
@@ -617,6 +741,16 @@ public class SupplierStatementActivity extends Activity {
             status.setTextColor(Palette.MUTED);
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.MUTED, dp(3)));
+        }
+
+        boolean ready = statement != null;
+        if (printButton != null) {
+            printButton.setEnabled(ready);
+            printButton.setAlpha(ready ? 1f : 0.45f);
+        }
+        if (shareButton != null) {
+            shareButton.setEnabled(ready);
+            shareButton.setAlpha(ready ? 1f : 0.45f);
         }
     }
 
