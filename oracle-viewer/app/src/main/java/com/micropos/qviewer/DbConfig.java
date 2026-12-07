@@ -23,11 +23,11 @@ import java.util.Locale;
 public final class DbConfig {
 
     /** Used until a connection file is imported on this device. */
-    private static final String DEFAULT_HOST = "192.168.100.57";
+    private static final String DEFAULT_HOST = "localhost";
     private static final String DEFAULT_PORT = "1521";
     private static final String DEFAULT_SID = "xe";
-    private static final String DEFAULT_USER = "s2026";
-    private static final String DEFAULT_PASSWORD = "s";
+    private static final String DEFAULT_USER = "test";
+    private static final String DEFAULT_PASSWORD = "test";
 
     /** The schema the packaged offline snapshot (assets/items.tsv) was exported from. */
     public static final String SNAPSHOT_OWNER = "S2026";
