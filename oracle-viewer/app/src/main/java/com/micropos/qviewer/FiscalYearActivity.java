@@ -35,6 +35,9 @@ public class FiscalYearActivity extends Activity implements Runnable {
     /** Set when the screen is opened from Home to switch the active year. */
     public static final String EXTRA_CHANGE = "change_year";
 
+    /** Connection settings screen; the year list is re-read when it closes. */
+    private static final int REQ_CONNECTION = 41;
+
     private final List<FiscalYears.Year> years = new ArrayList<FiscalYears.Year>();
 
     private LinearLayout listBox;
@@ -241,6 +244,20 @@ public class FiscalYearActivity extends Activity implements Runnable {
             }
         });
         bar.addView(refresh);
+
+        TextView connection = new TextView(this);
+        connection.setText("بيانات الاتصال");
+        connection.setTextColor(Palette.MUTED);
+        connection.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        connection.setGravity(Gravity.CENTER);
+        connection.setPadding(0, dp(8), 0, 0);
+        connection.setClickable(true);
+        connection.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openConnection();
+            }
+        });
+        bar.addView(connection);
 
         return bar;
     }
@@ -530,6 +547,21 @@ public class FiscalYearActivity extends Activity implements Runnable {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             params.topMargin = dp(14);
             card.addView(again, params);
+
+            TextView settings = new TextView(this);
+            settings.setText("بيانات الاتصال");
+            settings.setTextColor(Palette.BLUE);
+            settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            settings.setTypeface(null, Typeface.BOLD);
+            settings.setGravity(Gravity.CENTER);
+            settings.setPadding(dp(20), dp(12), dp(20), dp(4));
+            settings.setClickable(true);
+            settings.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    openConnection();
+                }
+            });
+            card.addView(settings);
         }
 
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
@@ -537,6 +569,20 @@ public class FiscalYearActivity extends Activity implements Runnable {
         cardParams.bottomMargin = dp(10);
         card.setLayoutParams(cardParams);
         return card;
+    }
+
+    private void openConnection() {
+        startActivityForResult(new Intent(this, ConnectionActivity.class), REQ_CONNECTION);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CONNECTION) {
+            DbConfig.init(this);
+            lastUsed = DbConfig.active();
+            load();
+        }
     }
 
     private void openSelected() {

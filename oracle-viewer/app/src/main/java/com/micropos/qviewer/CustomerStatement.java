@@ -192,8 +192,8 @@ public final class CustomerStatement {
         Class.forName("oracle.jdbc.driver.OracleDriver");
 
         Properties props = new Properties();
-        props.setProperty("user", DbConfig.USER);
-        props.setProperty("password", DbConfig.PASSWORD);
+        props.setProperty("user", DbConfig.user());
+        props.setProperty("password", DbConfig.password());
         props.setProperty("oracle.net.CONNECT_TIMEOUT", "15000");
         props.setProperty("oracle.jdbc.ReadTimeout", "30000");
         props.setProperty("v$session.program", "CustomerStatement");
