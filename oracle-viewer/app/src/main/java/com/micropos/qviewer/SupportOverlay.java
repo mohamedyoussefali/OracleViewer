@@ -171,6 +171,9 @@ final class SupportOverlay implements Application.ActivityLifecycleCallbacks {
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
+        // Keep the blue call button on the left and WhatsApp on the right,
+        // matching the reference layout regardless of the device RTL setting.
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
 
         TextView call = actionButton(activity, "اتصال", Palette.BLUE);
         call.setOnClickListener(new View.OnClickListener() {
