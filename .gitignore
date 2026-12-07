@@ -27,3 +27,6 @@ micropos.apk_Decompiler.com.zip
 # local environment + Python virtualenv used for the Playwright/Browserless tool
 .env
 .venv/
+
+# generated per-customer connection files (contain real credentials)
+conns/
