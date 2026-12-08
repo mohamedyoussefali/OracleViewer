@@ -42,6 +42,8 @@ public class FiscalYearActivity extends Activity implements Runnable {
 
     private LinearLayout listBox;
     private TextView status;
+    /** Header line: the active customer/branch, or the generic sentence. */
+    private TextView headerNote;
     private TextView enterButton;
     private String selected;
     private String lastUsed;
@@ -144,13 +146,14 @@ public class FiscalYearActivity extends Activity implements Runnable {
         titles.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("كل سنة مالية تُقرأ من مخططها المستقل");
+        sub.setText(connectionNote());
         sub.setMaxLines(1);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setTextColor(Palette.WHITE_70);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         sub.setPadding(0, dp(3), 0, 0);
         titles.addView(sub);
+        headerNote = sub;
 
         if (changeMode) {
             line.addView(buildBackButton());
@@ -575,12 +578,22 @@ public class FiscalYearActivity extends Activity implements Runnable {
         startActivityForResult(new Intent(this, ConnectionActivity.class), REQ_CONNECTION);
     }
 
+    /** "العميل • الفرع" of the active connection, or the generic subtitle. */
+    private String connectionNote() {
+        String label = DbConfig.label(this);
+        return label.length() == 0 ? "كل سنة مالية تُقرأ من مخططها المستقل" : label;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_CONNECTION) {
             DbConfig.init(this);
             lastUsed = DbConfig.active();
+            hasChosen = DbConfig.hasChosen(this);
+            if (headerNote != null) {
+                headerNote.setText(connectionNote());
+            }
             load();
         }
     }

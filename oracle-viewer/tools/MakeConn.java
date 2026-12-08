@@ -24,7 +24,12 @@ import java.util.Map;
  * Usage:
  *   javac -d tools/build tools/MakeConn.java
  *   java -cp tools/build MakeConn --customer "محل النور" --host 192.168.1.20 \
- *        --port 1521 --sid xe --user s2026 --password s [--year S2026] [--out file]
+ *        --port 1521 --sid xe --user s2026 --password s \
+ *        [--branch "فرع الجيزة"] [--year S2026] [--out file]
+ *
+ * One file per branch: the app saves each file as its own connection and
+ * switches between them, so a customer with several stores loads one file
+ * per store and keeps his fiscal years apart.
  *
  *   java -cp tools/build MakeConn --selftest
  */
@@ -49,6 +54,7 @@ public final class MakeConn {
         }
 
         String customer = need(options, "customer");
+        String branch = options.containsKey("branch") ? options.get("branch").trim() : "";
         String host = need(options, "host");
         String port = options.containsKey("port") ? options.get("port").trim() : "1521";
         String sid = need(options, "sid");
@@ -64,6 +70,7 @@ public final class MakeConn {
         String payload = "{"
                 + "\"app\":\"qviewer\","
                 + "\"customer\":" + quote(customer) + ","
+                + "\"branch\":" + quote(branch) + ","
                 + "\"host\":" + quote(host) + ","
                 + "\"port\":" + Integer.parseInt(port) + ","
                 + "\"sid\":" + quote(sid) + ","
@@ -77,7 +84,7 @@ public final class MakeConn {
 
         File target = options.containsKey("out")
                 ? new File(options.get("out"))
-                : new File(defaultName(customer));
+                : new File(defaultName(customer, branch));
         if (target.getParentFile() != null && !target.getParentFile().exists()) {
             target.getParentFile().mkdirs();
         }
@@ -90,6 +97,9 @@ public final class MakeConn {
         }
 
         System.out.println("customer : " + customer);
+        if (branch.length() > 0) {
+            System.out.println("branch   : " + branch);
+        }
         System.out.println("server   : " + host + ":" + port + ":" + sid);
         System.out.println("user     : " + user);
         System.out.println("file     : " + target.getAbsolutePath()
@@ -232,13 +242,22 @@ public final class MakeConn {
         return out.append('"').toString();
     }
 
-    private static String defaultName(String customer) {
-        StringBuilder name = new StringBuilder("conn-");
-        for (int index = 0; index < customer.length(); index++) {
-            char letter = customer.charAt(index);
-            name.append(Character.isLetterOrDigit(letter) ? letter : '-');
+    private static String defaultName(String customer, String branch) {
+        StringBuilder name = new StringBuilder("conn-").append(slug(customer));
+        if (branch.length() > 0) {
+            name.append('-').append(slug(branch));
         }
         return name.append(".qvc").toString();
+    }
+
+    /** File-name safe form of a customer or branch name. */
+    private static String slug(String value) {
+        StringBuilder name = new StringBuilder();
+        for (int index = 0; index < value.length(); index++) {
+            char letter = value.charAt(index);
+            name.append(Character.isLetterOrDigit(letter) ? letter : '-');
+        }
+        return name.toString();
     }
 
     private static String need(Map<String, String> options, String key) {

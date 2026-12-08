@@ -5,7 +5,11 @@ Compiles tools/MakeConn.java with the JDK the build already uses and runs it.
 Run:
     python oracle-viewer/tools/make_conn.py --customer "محل النور" \
         --host 192.168.1.20 --port 1521 --sid xe --user s2026 --password s \
-        [--year S2026] [--out conn-nour.qvc]
+        [--branch "فرع الجيزة"] [--year S2026] [--out conn-nour.qvc]
+
+One file per branch: the app keeps every imported file as its own saved
+connection, so a customer with several stores loads one file per store and
+switches between them from the connection screen.
 
     python oracle-viewer/tools/make_conn.py --selftest
 """

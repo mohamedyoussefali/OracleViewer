@@ -24,8 +24,9 @@ import javax.crypto.spec.SecretKeySpec;
  * edited or truncated is rejected instead of silently pointing the app at the
  * wrong server:
  * <pre>
- * {"app":"qviewer","customer":"…","host":"…","port":1521,
+ * {"app":"qviewer","customer":"…","branch":"…","host":"…","port":1521,
  *  "sid":"xe","user":"…","password":"…","year":"S2026","issued":"…"}
+ * {@code branch} is optional: files written before it existed stay readable.
  * </pre>
  * The key is derived from the constant below, which is also compiled into the
  * generator. It keeps the credentials out of casual view and makes tampering
@@ -50,6 +51,8 @@ public final class ConnectionProfile {
     private static final String APP = "qviewer";
 
     public final String customer;
+    /** Branch of the customer (one file per branch); may be empty. */
+    public final String branch;
     public final String host;
     public final String port;
     public final String sid;
@@ -60,9 +63,11 @@ public final class ConnectionProfile {
     /** Issue date written by the generator; may be empty. */
     public final String issued;
 
-    private ConnectionProfile(String customer, String host, String port, String sid,
-                              String user, String password, String year, String issued) {
+    private ConnectionProfile(String customer, String branch, String host, String port,
+                              String sid, String user, String password, String year,
+                              String issued) {
         this.customer = customer;
+        this.branch = branch;
         this.host = host;
         this.port = port;
         this.sid = sid;
@@ -202,8 +207,9 @@ public final class ConnectionProfile {
             year = "";
         }
 
-        return new ConnectionProfile(customer, host, String.valueOf(portNumber), sid,
-                user, password, year, json.optString("issued", "").trim());
+        return new ConnectionProfile(customer, text(json, "branch", 80), host,
+                String.valueOf(portNumber), sid, user, password, year,
+                json.optString("issued", "").trim());
     }
 
     /** True when the password holds characters a JSON/JDBC value must never carry. */

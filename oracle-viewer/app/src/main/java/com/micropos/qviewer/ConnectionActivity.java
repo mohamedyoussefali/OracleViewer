@@ -25,6 +25,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -41,10 +42,12 @@ public class ConnectionActivity extends Activity {
     /** File picker request code. */
     private static final int REQ_PICK = 2101;
 
+    private TextView nameValue;
     private TextView addressValue;
     private TextView userValue;
     private TextView passwordValue;
     private TextView sourceValue;
+    private LinearLayout profilesBox;
     private TextView statusText;
     private View statusDot;
     private TextView importButton;
@@ -53,15 +56,11 @@ public class ConnectionActivity extends Activity {
 
     private boolean busy;
 
-    /** Connection captured right before an import, so a failed file can be undone. */
-    private String previousHost;
-    private String previousPort;
-    private String previousSid;
-    private String previousUser;
-    private String previousPassword;
-    private String previousSource;
-    private String previousName;
-    private byte[] previousFile;
+    /** Saved list captured right before an import, so a failed file can be undone. */
+    private String previousProfiles;
+    private String previousActiveId;
+    /** Profile written by the last import; removed again by «تراجع». */
+    private String addedId;
     private boolean hasPrevious;
 
     @Override
@@ -106,6 +105,7 @@ public class ConnectionActivity extends Activity {
 
         body.addView(buildStatusRow());
         body.addView(buildCurrentCard());
+        body.addView(buildProfilesCard());
         body.addView(buildActions());
         body.addView(buildHelp());
 
@@ -256,6 +256,13 @@ public class ConnectionActivity extends Activity {
 
         card.addView(titleRow);
 
+        nameValue = new TextView(this);
+        nameValue.setTextColor(Palette.TEXT);
+        nameValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        nameValue.setTypeface(null, Typeface.BOLD);
+        nameValue.setPadding(0, dp(8), 0, 0);
+        card.addView(nameValue);
+
         LinearLayout lines = new LinearLayout(this);
         lines.setOrientation(LinearLayout.VERTICAL);
         lines.setPadding(0, dp(10), 0, 0);
@@ -266,7 +273,7 @@ public class ConnectionActivity extends Activity {
         card.addView(lines);
 
         TextView note = new TextView(this);
-        note.setText("السنة المالية تُختار من شاشة الدخول وتُقرأ من نفس السيرفر.");
+        note.setText("لكل اتصال محفوظ سنته المالية؛ تُختار من شاشة الدخول وتُقرأ من نفس السيرفر.");
         note.setTextColor(Palette.MUTED);
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         note.setPadding(0, dp(10), 0, 0);
@@ -305,6 +312,181 @@ public class ConnectionActivity extends Activity {
 
         parent.addView(row);
         return value;
+    }
+
+    /** Every connection saved on this device, one row per customer/branch. */
+    private View buildProfilesCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Palette.bordered(Palette.CARD, dp(16), Palette.LINE, dp(1)));
+        card.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("الاتصالات المحفوظة");
+        title.setTextColor(Palette.TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(null, Typeface.BOLD);
+        titleRow.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView hint = new TextView(this);
+        hint.setText("للتبديل بين الفروع");
+        hint.setTextColor(Palette.MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        titleRow.addView(hint);
+
+        card.addView(titleRow);
+
+        profilesBox = new LinearLayout(this);
+        profilesBox.setOrientation(LinearLayout.VERTICAL);
+        profilesBox.setPadding(0, dp(8), 0, 0);
+        card.addView(profilesBox);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(14);
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    /** Repaints the saved-connection rows from the stored list. */
+    private void refreshProfiles() {
+        if (profilesBox == null) {
+            return;
+        }
+        profilesBox.removeAllViews();
+
+        List<DbConfig.Profile> saved = DbConfig.profiles(this);
+        if (saved.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("لا يوجد اتصال محفوظ — التطبيق يستخدم القيم الافتراضية.");
+            empty.setTextColor(Palette.MUTED);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            empty.setPadding(0, dp(4), 0, dp(4));
+            profilesBox.addView(empty);
+            return;
+        }
+
+        String activeId = DbConfig.activeId(this);
+        for (DbConfig.Profile profile : saved) {
+            profilesBox.addView(profileRow(profile, profile.id.equals(activeId)));
+        }
+    }
+
+    /** One saved connection: name, server, and «استخدام» / «حذف». */
+    private View profileRow(final DbConfig.Profile profile, boolean active) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setBackground(active
+                ? Palette.bordered(Palette.BLUE_TINT, dp(12), Palette.BLUE, dp(1))
+                : Palette.solid(Palette.BG, dp(12)));
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView name = new TextView(this);
+        name.setText(profile.title());
+        name.setTextColor(Palette.TEXT);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        name.setTypeface(null, Typeface.BOLD);
+        name.setMaxLines(1);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        top.addView(name, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (active) {
+            TextView badge = new TextView(this);
+            badge.setText("الحالي");
+            badge.setTextColor(Palette.GREEN);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            badge.setTypeface(null, Typeface.BOLD);
+            badge.setBackground(Palette.solid(Palette.GREEN_TINT, dp(8)));
+            badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+            top.addView(badge);
+        }
+
+        row.addView(top);
+
+        TextView address = new TextView(this);
+        address.setText(profile.address());
+        address.setTextColor(Palette.MUTED);
+        address.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        address.setTypeface(Typeface.MONOSPACE, Typeface.NORMAL);
+        address.setTextDirection(View.TEXT_DIRECTION_LTR);
+        address.setMaxLines(1);
+        address.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        address.setPadding(0, dp(3), 0, 0);
+        row.addView(address);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(0, dp(8), 0, 0);
+
+        TextView use = ghostButton(active ? "مُستخدم" : "استخدام", Palette.BLUE,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (!busy) {
+                            useProfile(profile);
+                        }
+                    }
+                });
+        LinearLayout.LayoutParams useParams = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        useParams.setMarginEnd(dp(5));
+        buttons.addView(use, useParams);
+
+        TextView remove = ghostButton("حذف", Palette.RED, new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!busy) {
+                    confirmRemove(profile);
+                }
+            }
+        });
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        removeParams.setMarginStart(dp(5));
+        buttons.addView(remove, removeParams);
+
+        row.addView(buttons);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(8);
+        row.setLayoutParams(params);
+        return row;
+    }
+
+    private void useProfile(DbConfig.Profile profile) {
+        if (!DbConfig.activate(this, profile.id)) {
+            showProblem("تعذر تبديل الاتصال", "لم يعد هذا الاتصال محفوظًا. أعد تحميل ملفه.");
+            refresh();
+            return;
+        }
+        refresh();
+        setResult(RESULT_OK);
+        showStatus(Boolean.TRUE, "تم تبديل الاتصال إلى: " + profile.title());
+    }
+
+    private void confirmRemove(final DbConfig.Profile profile) {
+        new AlertDialog.Builder(this)
+                .setTitle("حذف الاتصال")
+                .setMessage("سيُحذف اتصال «" + profile.title() + "» من هذا الجهاز."
+                        + " يمكنك تحميل ملفه مرة أخرى في أي وقت.")
+                .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        DbConfig.remove(ConnectionActivity.this, profile.id);
+                        removeCopy(profile.id);
+                        refresh();
+                        setResult(RESULT_OK);
+                        showStatus(Boolean.TRUE, "تم حذف الاتصال.");
+                    }
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
     }
 
     private View buildActions() {
@@ -398,7 +580,9 @@ public class ConnectionActivity extends Activity {
         TextView body = new TextView(this);
         body.setText("ملف الاتصال يخص هذا العميل فقط ويُقرأ مرة واحدة عند تحميله،"
                 + " ثم تُحفظ بياناته داخل التطبيق على هذا الجهاز."
-                + " أي تحديث لاحق للتطبيق لا يغيّر الاتصال.");
+                + " أي تحديث لاحق للتطبيق لا يغيّر الاتصال."
+                + "\n\nإذا كان للعميل أكثر من فرع، حمِّل ملف كل فرع مرة واحدة،"
+                + " ثم بدِّل بينها من «الاتصالات المحفوظة» هنا؛ ولكل فرع سنته المالية.");
         body.setTextColor(Palette.MUTED);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         body.setLineSpacing(dp(2), 1f);
@@ -412,11 +596,15 @@ public class ConnectionActivity extends Activity {
         return card;
     }
 
-    /** Repaints the card from the stored connection. */
+    /** Repaints the card and the saved list from the stored connections. */
     private void refresh() {
         addressValue.setText(DbConfig.address());
         userValue.setText(DbConfig.user());
         passwordValue.setText(mask(DbConfig.password()));
+
+        String label = DbConfig.label(this);
+        nameValue.setText(label.length() == 0
+                ? "لم يُحمَّل ملف اتصال — القيم الافتراضية" : label);
 
         if (DbConfig.hasCustom(this)) {
             String name = DbConfig.sourceName(this);
@@ -428,6 +616,8 @@ public class ConnectionActivity extends Activity {
             sourceValue.setText("القيم الافتراضية");
             sourceValue.setTextColor(Palette.MUTED);
         }
+
+        refreshProfiles();
     }
 
     private static String mask(String password) {
@@ -502,11 +692,12 @@ public class ConnectionActivity extends Activity {
 
     private void confirmImport(final ConnectionProfile profile, final byte[] raw) {
         String body = "العميل: " + profile.customer + "\n"
+                + (profile.branch.length() == 0 ? "" : "الفرع: " + profile.branch + "\n")
                 + "السيرفر: " + profile.host + ":" + profile.port + ":" + profile.sid + "\n"
                 + "المستخدم: " + profile.user + "\n"
                 + (profile.issued.length() == 0 ? "" : "تاريخ الملف: " + profile.issued + "\n")
                 + (profile.year.length() == 0 ? "" : "السنة المالية: " + profile.year + "\n")
-                + "\nسيُستبدل اتصال هذا الجهاز بالبيانات الواردة في الملف.";
+                + "\nسيُضاف هذا الاتصال إلى الاتصالات المحفوظة على هذا الجهاز ويصبح الاتصال الحالي.";
 
         new AlertDialog.Builder(this)
                 .setTitle("تأكيد بيانات الاتصال")
@@ -522,19 +713,14 @@ public class ConnectionActivity extends Activity {
 
     private void applyProfile(ConnectionProfile profile, byte[] raw) {
         rememberCurrent();
-        DbConfig.apply(this, profile.host, profile.port, profile.sid, profile.user,
-                profile.password, DbConfig.SOURCE_FILE, profile.customer);
 
-        // A brand-new installation may preselect the year written in the file.
-        if (!DbConfig.hasChosen(this) && profile.year.length() > 0) {
-            try {
-                DbConfig.setActive(this, profile.year);
-            } catch (IllegalArgumentException ignored) {
-                // the file's year is a hint only
-            }
-        }
+        // Profile.add keeps the year already chosen for a server that is saved
+        // again, and uses the file's year only as a hint for a new connection.
+        addedId = DbConfig.add(this, profile.customer, profile.branch, profile.host,
+                profile.port, profile.sid, profile.user, profile.password,
+                DbConfig.SOURCE_FILE, profile.year);
 
-        storeCopy(raw);
+        storeCopy(addedId, raw);
         refresh();
         setResult(RESULT_OK);
         verify("تم حفظ بيانات الاتصال. جارٍ اختبار الاتصال …");
@@ -587,8 +773,8 @@ public class ConnectionActivity extends Activity {
     private void confirmReset() {
         new AlertDialog.Builder(this)
                 .setTitle("استعادة الافتراضي")
-                .setMessage("سيُلغى ملف الاتصال المستورد على هذا الجهاز وتعود القيم الافتراضية"
-                        + " المدمجة في التطبيق. يمكنك تحميل الملف مرة أخرى في أي وقت.")
+                .setMessage("ستُحذف كل الاتصالات المحفوظة على هذا الجهاز وتعود القيم الافتراضية"
+                        + " المدمجة في التطبيق (localhost). يمكنك تحميل ملفات الاتصال مرة أخرى في أي وقت.")
                 .setPositiveButton("استعادة", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
                         reset();
@@ -599,23 +785,22 @@ public class ConnectionActivity extends Activity {
     }
 
     private void reset() {
-        rememberCurrent();
+        List<DbConfig.Profile> saved = DbConfig.profiles(this);
         DbConfig.reset(this);
-        removeCopy();
+        for (DbConfig.Profile profile : saved) {
+            removeCopy(profile.id);
+        }
+        // copies written by 2.22/2.23 lived in a single file
+        removeCopy("current");
         refresh();
         setResult(RESULT_OK);
         showStatus(Boolean.TRUE, "تم استعادة القيم الافتراضية.");
     }
 
     private void rememberCurrent() {
-        previousHost = DbConfig.host();
-        previousPort = DbConfig.port();
-        previousSid = DbConfig.sid();
-        previousUser = DbConfig.user();
-        previousPassword = DbConfig.password();
-        previousSource = DbConfig.source(this);
-        previousName = DbConfig.sourceName(this);
-        previousFile = readCopy();
+        previousProfiles = DbConfig.snapshot(this);
+        previousActiveId = DbConfig.activeId(this);
+        addedId = null;
         hasPrevious = true;
     }
 
@@ -623,12 +808,10 @@ public class ConnectionActivity extends Activity {
         if (!hasPrevious) {
             return;
         }
-        DbConfig.apply(this, previousHost, previousPort, previousSid, previousUser,
-                previousPassword, previousSource, previousName);
-        if (previousFile != null) {
-            storeCopy(previousFile);
-        } else {
-            removeCopy();
+        DbConfig.restore(this, previousProfiles, previousActiveId);
+        if (addedId != null && !(previousProfiles != null
+                && previousProfiles.contains("\"" + addedId + "\""))) {
+            removeCopy(addedId);
         }
         hasPrevious = false;
         refresh();
@@ -701,8 +884,8 @@ public class ConnectionActivity extends Activity {
     }
 
     /** Keeps the imported file next to the app's private data for reference. */
-    private void storeCopy(byte[] raw) {
-        if (raw == null || raw.length == 0) {
+    private void storeCopy(String id, byte[] raw) {
+        if (raw == null || raw.length == 0 || id == null || id.length() == 0) {
             return;
         }
         FileOutputStream output = null;
@@ -711,7 +894,7 @@ public class ConnectionActivity extends Activity {
             if (!dir.exists()) {
                 dir.mkdirs();
             }
-            output = new FileOutputStream(new File(dir, "current.qvc"));
+            output = new FileOutputStream(new File(dir, copyName(id)));
             output.write(raw);
             output.flush();
         } catch (Exception ignored) {
@@ -727,37 +910,16 @@ public class ConnectionActivity extends Activity {
         }
     }
 
-    private byte[] readCopy() {
-        File file = new File(new File(getFilesDir(), "conn"), "current.qvc");
-        if (!file.exists()) {
-            return null;
-        }
-        InputStream input = null;
-        try {
-            input = new java.io.FileInputStream(file);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] chunk = new byte[8192];
-            int read;
-            while ((read = input.read(chunk)) != -1) {
-                buffer.write(chunk, 0, read);
-            }
-            return buffer.toByteArray();
-        } catch (Exception error) {
-            return null;
-        } finally {
-            if (input != null) {
-                try {
-                    input.close();
-                } catch (Exception ignored) {
-                    // nothing to recover here
-                }
-            }
-        }
+    /** One file per saved connection, named after its id. */
+    private static String copyName(String id) {
+        return "conn-" + id + ".qvc";
     }
 
-    private void removeCopy() {
-        File dir = new File(getFilesDir(), "conn");
-        File file = new File(dir, "current.qvc");
+    private void removeCopy(String id) {
+        if (id == null || id.length() == 0) {
+            return;
+        }
+        File file = new File(new File(getFilesDir(), "conn"), copyName(id));
         if (file.exists()) {
             file.delete();
         }
