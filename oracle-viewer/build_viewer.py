@@ -35,8 +35,8 @@ DIST = os.path.join(HERE, "dist")
 APK_NAME = "items-lookup.apk"
 
 CONFIG = {
-    "version_code": 35,
-    "version_name": "2.24",
+    "version_code": 36,
+    "version_name": "2.25",
     "min_sdk": 21,
     "target_sdk": 33,
     "package": "com.micropos.qviewer",

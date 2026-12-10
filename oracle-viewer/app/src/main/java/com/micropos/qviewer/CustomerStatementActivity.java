@@ -783,6 +783,9 @@ public class CustomerStatementActivity extends Activity {
         if (Item.money(entry.amount).contains(term)) {
             return true;
         }
+        if (entry.hasCheque() && entry.chequeLine().contains(term)) {
+            return true;
+        }
         return entry.label().toLowerCase(Locale.US).contains(term);
     }
 
@@ -876,9 +879,15 @@ public class CustomerStatementActivity extends Activity {
             } else {
                 label.setTextColor(entry.isPayment() ? Palette.MAGENTA_DEEP : Palette.BLUE);
                 amount.setTextColor(Palette.GREEN);
-                meta.setText("مستند " + entry.documentNo + "  •  "
-                        + dateFormat.format(entry.date)
-                        + (entry.notes.length() > 0 ? "  •  " + entry.notes : ""));
+                String detail = "مستند " + entry.documentNo + "  •  "
+                        + dateFormat.format(entry.date);
+                if (entry.hasCheque()) {
+                    detail += "\n" + entry.chequeLine();
+                }
+                if (entry.notes.length() > 0) {
+                    detail += "  •  " + entry.notes;
+                }
+                meta.setText(detail);
                 running.setTextColor(Palette.GREEN);
             }
 

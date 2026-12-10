@@ -43,14 +43,54 @@ public final class CustomerStatement {
         public final String notes;
         /** Balance after this movement. */
         public final double balance;
+        /** CHQNO, or 0 when the movement carries no cheque. */
+        public final int chequeNo;
+        /** The date written on the cheque; null when there is none. */
+        public final Date chequeDate;
+        /** BANK_NAME of the cheque's bank; empty when there is none. */
+        public final String bank;
+        /** CHQORDERTO: the name written on the cheque. */
+        public final String chequeOwner;
 
         Entry(int type, int documentNo, Date date, double amount, String notes, double balance) {
+            this(type, documentNo, date, amount, notes, balance, 0, null, "", "");
+        }
+
+        Entry(int type, int documentNo, Date date, double amount, String notes, double balance,
+              int chequeNo, Date chequeDate, String bank, String chequeOwner) {
             this.type = type;
             this.documentNo = documentNo;
             this.date = date;
             this.amount = amount;
             this.notes = notes == null ? "" : notes.trim();
             this.balance = balance;
+            this.chequeNo = chequeNo;
+            this.chequeDate = chequeDate;
+            this.bank = bank == null ? "" : bank.trim();
+            this.chequeOwner = chequeOwner == null ? "" : chequeOwner.trim();
+        }
+
+        /** True when this receipt was paid by cheque. */
+        public boolean hasCheque() {
+            return chequeNo > 0 || chequeDate != null || bank.length() > 0;
+        }
+
+        /** "شيك 123 — بنك مصر — استحقاق 12/01/2027". */
+        public String chequeLine() {
+            if (!hasCheque()) {
+                return "";
+            }
+            StringBuilder text = new StringBuilder("شيك ");
+            text.append(chequeNo > 0 ? String.valueOf(chequeNo) : "بدون رقم");
+            if (bank.length() > 0) {
+                text.append("  —  ").append(bank);
+            }
+            if (chequeDate != null) {
+                text.append("  —  استحقاق ")
+                        .append(new java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+                                .format(chequeDate));
+            }
+            return text.toString();
         }
 
         public boolean isPayment() {
@@ -140,11 +180,13 @@ public final class CustomerStatement {
             }
 
             PreparedStatement movements = connection.prepareStatement(
-                    "SELECT TRANS_NO, TRANS_TYPE, TRANS_DATE, NVL(FINAL_NET, 0) AS NET,"
-                            + " NVL(TRANS_TOT_ITEMS, 0) AS TOT, TRANS_NOTES"
-                            + " FROM " + schema() + ".TRANSACTIONS"
-                            + " WHERE CV_ID = ? AND CV_TYPE = 0 AND TRANS_TYPE IN (2, 3, 4, 5)"
-                            + " ORDER BY TRANS_DATE, TRANS_NO, TRANS_TYPE");
+                    "SELECT t.TRANS_NO, t.TRANS_TYPE, t.TRANS_DATE, NVL(t.FINAL_NET, 0) AS NET,"
+                            + " NVL(t.TRANS_TOT_ITEMS, 0) AS TOT, t.TRANS_NOTES, t.CHQNO, t.CHQDATE,"
+                            + " t.CHQORDERTO, NVL((SELECT MAX(b.BANK_NAME) FROM " + schema() + ".BANKS b"
+                            + " WHERE b.BANK_ID = t.BANK_ID), '') AS BANK_NAME"
+                            + " FROM " + schema() + ".TRANSACTIONS t"
+                            + " WHERE t.CV_ID = ? AND t.CV_TYPE = 0 AND t.TRANS_TYPE IN (2, 3, 4, 5)"
+                            + " ORDER BY t.TRANS_DATE, t.TRANS_NO, t.TRANS_TYPE");
 
             List<Entry> entries = new ArrayList<Entry>();
             double purchases = 0d;
@@ -172,9 +214,15 @@ public final class CustomerStatement {
                             payments += net;
                             running -= net;
                         }
+                        int chequeNo = rs.getInt("CHQNO");
+                        if (rs.wasNull() || chequeNo < 0) {
+                            chequeNo = 0;
+                        }
                         entries.add(new Entry(type, rs.getInt("TRANS_NO"),
                                 rs.getTimestamp("TRANS_DATE"), net,
-                                rs.getString("TRANS_NOTES"), running));
+                                rs.getString("TRANS_NOTES"), running, chequeNo,
+                                rs.getTimestamp("CHQDATE"), rs.getString("BANK_NAME"),
+                                rs.getString("CHQORDERTO")));
                     }
                 } finally {
                     rs.close();

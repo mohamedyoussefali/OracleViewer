@@ -288,6 +288,9 @@ final class CustomerStatementPdf {
         float colRight = PAGE_W - MARGIN;
 
         String label = entry.label();
+        if (entry.hasCheque()) {
+            label += "  —  " + entry.chequeLine();
+        }
         if (!opening && entry.notes.length() > 0) {
             label += "  —  " + entry.notes;
         }

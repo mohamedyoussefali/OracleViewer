@@ -384,6 +384,34 @@ public class HomeActivity extends Activity {
 
         card.addView(infoRow(Palette.BLUE_INK, "إجمالي النقد في الصندوق • اختيار من خزنة إلى خزنة"));
 
+        View chequesDivider = new View(this);
+        chequesDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams chequesDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        chequesDividerParams.topMargin = dp(16);
+        card.addView(chequesDivider, chequesDividerParams);
+
+        TextView cheques = new TextView(this);
+        cheques.setText("حافظة الشيكات");
+        cheques.setTextColor(Color.WHITE);
+        cheques.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        cheques.setTypeface(null, Typeface.BOLD);
+        cheques.setGravity(Gravity.CENTER);
+        cheques.setBackground(Palette.gradient(Palette.MAGENTA_DEEP, Palette.BLUE_INK,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        cheques.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        cheques.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, ChequesActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams chequesParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        chequesParams.topMargin = dp(16);
+        card.addView(cheques, chequesParams);
+
+        card.addView(infoRow(Palette.MAGENTA_DEEP, "شيكات واردة من العملاء • صادرة للموردين • تقارير PDF"));
+
         return card;
     }
 
