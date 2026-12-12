@@ -48,13 +48,16 @@ public final class SupplierStatement {
         public final String bank;
         /** CHQORDERTO: the name written on the cheque. */
         public final String chequeOwner;
+        /** TRANS_WSID of the row; with the type and number it finds the cheque's state. */
+        public final int wsid;
 
         Entry(int type, int documentNo, Date date, double amount, String notes, double balance) {
-            this(type, documentNo, date, amount, notes, balance, 0, null, "", "");
+            this(type, documentNo, date, amount, notes, balance, 0, null, "", "", 0);
         }
 
         Entry(int type, int documentNo, Date date, double amount, String notes, double balance,
-              int chequeNo, Date chequeDate, String bank, String chequeOwner) {
+              int chequeNo, Date chequeDate, String bank, String chequeOwner, int wsid) {
+            this.wsid = wsid;
             this.type = type;
             this.documentNo = documentNo;
             this.date = date;
@@ -72,7 +75,10 @@ public final class SupplierStatement {
             return chequeNo > 0 || chequeDate != null || bank.length() > 0;
         }
 
-        /** "شيك 123 — بنك مصر — استحقاق 12/01/2027". */
+        /**
+         * "شيك 123 — بنك مصر — استحقاق 12/01/2027 — الحالة: محصل".
+         * The state is added only when the shop saved one on this phone.
+         */
         public String chequeLine() {
             if (!hasCheque()) {
                 return "";
@@ -86,6 +92,10 @@ public final class SupplierStatement {
                 text.append("  —  استحقاق ")
                         .append(new java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
                                 .format(chequeDate));
+            }
+            int state = ChequeState.of(wsid, type, documentNo);
+            if (state != ChequeState.UNSET) {
+                text.append("  —  الحالة: ").append(ChequeState.label(state));
             }
             return text.toString();
         }
@@ -177,7 +187,8 @@ public final class SupplierStatement {
             }
 
             PreparedStatement movements = connection.prepareStatement(
-                    "SELECT t.TRANS_NO, t.TRANS_TYPE, t.TRANS_DATE, NVL(t.FINAL_NET, 0) AS NET,"
+                    "SELECT t.TRANS_NO, t.TRANS_TYPE, t.TRANS_WSID, t.TRANS_DATE,"
+                            + " NVL(t.FINAL_NET, 0) AS NET,"
                             + " NVL(t.TRANS_TOT_ITEMS, 0) AS TOT, t.TRANS_NOTES, t.CHQNO, t.CHQDATE,"
                             + " t.CHQORDERTO, NVL((SELECT MAX(b.BANK_NAME) FROM " + schema() + ".BANKS b"
                             + " WHERE b.BANK_ID = t.BANK_ID), '') AS BANK_NAME"
@@ -218,7 +229,7 @@ public final class SupplierStatement {
                                 rs.getTimestamp("TRANS_DATE"), net,
                                 rs.getString("TRANS_NOTES"), running, chequeNo,
                                 rs.getTimestamp("CHQDATE"), rs.getString("BANK_NAME"),
-                                rs.getString("CHQORDERTO")));
+                                rs.getString("CHQORDERTO"), rs.getInt("TRANS_WSID")));
                     }
                 } finally {
                     rs.close();

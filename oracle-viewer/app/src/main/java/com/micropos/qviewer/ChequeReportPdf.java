@@ -276,25 +276,29 @@ final class ChequeReportPdf {
                 colRight - 6, baseline, ink.text);
         colRight -= COL_W[4];
 
-        ink.set(8.5f, true, statusColor(cheque.status));
-        right(canvas, cheque.statusLabel(), colRight - 6, baseline, ink.text);
+        ink.set(8.5f, true, stateColor(cheque.state));
+        right(canvas, fit(ink.text, cheque.stateLabel(), COL_W[5] - 8f),
+                colRight - 6, baseline, ink.text);
         colRight -= COL_W[5];
 
         ink.set(9.5f, true, cheque.isIncoming() ? Palette.GREEN : Palette.RED);
         right(canvas, Item.amount(cheque.amount), colRight - 6, baseline, ink.text);
     }
 
-    private static int statusColor(int status) {
-        if (status == Cheques.LATE) {
+    private static int stateColor(int state) {
+        if (state == ChequeState.COLLECTED) {
+            return Palette.GREEN;
+        }
+        if (state == ChequeState.RETURNED) {
             return Palette.RED;
         }
-        if (status == Cheques.SOON) {
+        if (state == ChequeState.TRANSFERRED) {
+            return Palette.BLUE_INK;
+        }
+        if (state == ChequeState.PENDING) {
             return Palette.MAGENTA_DEEP;
         }
-        if (status == Cheques.NO_DATE) {
-            return Palette.MUTED;
-        }
-        return Palette.GREEN;
+        return Palette.MUTED;
     }
 
     private static void drawFooter(Canvas canvas, int page, int total, String year, Ink ink) {

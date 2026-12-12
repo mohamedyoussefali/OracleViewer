@@ -1,7 +1,9 @@
 package com.micropos.qviewer;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
@@ -53,6 +55,21 @@ public class ChequesActivity extends Activity {
     private static final String[] FILTER_LABELS =
             {"كل الشيكات", "وارد", "صادر", "متأخر"};
 
+    /** No state filter: every cheque, whatever its state is. */
+    private static final int STATE_ALL = -2;
+
+    private static final String[] STATE_LABELS =
+            {"كل الحالات", "تحت التحصيل", "محصل", "مرتد", "محول", "غير محددة"};
+
+    private static final int[] STATE_VALUES = {STATE_ALL, ChequeState.PENDING,
+            ChequeState.COLLECTED, ChequeState.RETURNED, ChequeState.TRANSFERRED,
+            ChequeState.UNSET};
+
+    /** The form returns RESULT_OK when a cheque was saved or changed. */
+    private static final int REQ_FORM = 402;
+    /** The party picker returns the account a cheque is transferred to. */
+    private static final int REQ_TRANSFER = 403;
+
     private EditText searchBox;
     private TextView status;
     private TextView statusDetail;
@@ -62,16 +79,23 @@ public class ChequesActivity extends Activity {
     private TextView incomingValue;
     private TextView outgoingValue;
     private TextView lateValue;
+    private TextView pendingValue;
     private Button printButton;
     private Button shareButton;
+    private Button newIncomingButton;
+    private Button newOutgoingButton;
     private ListAdapter adapter;
     private final TextView[] chips = new TextView[FILTER_LABELS.length];
+    private final TextView[] stateChips = new TextView[STATE_LABELS.length];
 
     private Cheques.Portfolio portfolio;
     private final List<Cheques.Cheque> visible = new ArrayList<Cheques.Cheque>();
     private int filter = FILTER_ALL;
+    private int stateFilter = STATE_ALL;
     private boolean loading;
     private String loadError;
+    /** The cheque waiting for the party it is transferred to. */
+    private Cheques.Cheque transferring;
 
     private final SimpleDateFormat dateFormat =
             new SimpleDateFormat("dd/MM/yyyy", Locale.US);
@@ -106,9 +130,11 @@ public class ChequesActivity extends Activity {
         root.addView(accent, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
 
+        root.addView(buildChequeActions());
         root.addView(buildActions());
         root.addView(buildSearchBar());
         root.addView(buildFilters());
+        root.addView(buildHint());
         root.addView(buildSummary());
         root.addView(buildStatus());
 
@@ -220,6 +246,287 @@ public class ChequesActivity extends Activity {
         params.setMarginStart(dp(10));
         back.setLayoutParams(params);
         return back;
+    }
+
+    /** The two add actions: a cheque from a customer, a cheque to a supplier. */
+    private View buildChequeActions() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(12), dp(8), dp(12), 0);
+
+        newIncomingButton = new Button(this);
+        newIncomingButton.setText("+ شيك وارد");
+        newIncomingButton.setAllCaps(false);
+        newIncomingButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        newIncomingButton.setTextColor(Color.WHITE);
+        newIncomingButton.setTypeface(null, Typeface.BOLD);
+        newIncomingButton.setBackground(Palette.gradient(Palette.BLUE, Palette.BLUE_DEEP,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(12)));
+        newIncomingButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openNew(Cheques.INCOMING);
+            }
+        });
+        LinearLayout.LayoutParams incomingParams =
+                new LinearLayout.LayoutParams(0, dp(42), 1f);
+        incomingParams.setMarginEnd(dp(8));
+        row.addView(newIncomingButton, incomingParams);
+
+        newOutgoingButton = new Button(this);
+        newOutgoingButton.setText("+ شيك صادر");
+        newOutgoingButton.setAllCaps(false);
+        newOutgoingButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        newOutgoingButton.setTextColor(Color.WHITE);
+        newOutgoingButton.setTypeface(null, Typeface.BOLD);
+        newOutgoingButton.setBackground(Palette.gradient(Palette.MAGENTA_DEEP, Palette.BLUE_INK,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(12)));
+        newOutgoingButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openNew(Cheques.OUTGOING);
+            }
+        });
+        row.addView(newOutgoingButton, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        return row;
+    }
+
+    private void openNew(int direction) {
+        startActivityForResult(new Intent(this, ChequeFormActivity.class)
+                .putExtra(ChequeFormActivity.EXTRA_DIRECTION, direction), REQ_FORM);
+    }
+
+    private void openEdit(Cheques.Cheque cheque) {
+        if (ChequeLink.of(cheque.wsid, cheque.type, cheque.documentNo) != null) {
+            toast("هذا الشيك محوَّل — ألغِ التحويل أولًا حتى يمكن تعديله");
+            return;
+        }
+        startActivityForResult(new Intent(this, ChequeFormActivity.class)
+                .putExtra(ChequeFormActivity.EXTRA_WSID, cheque.wsid)
+                .putExtra(ChequeFormActivity.EXTRA_TYPE, cheque.type)
+                .putExtra(ChequeFormActivity.EXTRA_DOCUMENT, cheque.documentNo), REQ_FORM);
+    }
+
+    /** Asks before a cheque is removed from the books. */
+    private void confirmDelete(final Cheques.Cheque cheque) {
+        int[] other = ChequeLink.of(cheque.wsid, cheque.type, cheque.documentNo);
+        String message = "حذف الشيك رقم " + cheque.numberLabel() + " بمبلغ "
+                + Item.amount(cheque.amount) + " ج.م؟\n"
+                + (cheque.isIncoming() ? "سيُخصم من حساب العميل «" : "سيُخصم من حساب المورد «")
+                + cheque.party + "» ويختفي من الحافظة."
+                + (other == null ? "" : "\nوسيُحذف معه الشيك المقابل على الحساب الآخر.");
+        new AlertDialog.Builder(this)
+                .setTitle("حذف الشيك")
+                .setMessage(message)
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        deleteCheque(cheque);
+                    }
+                })
+                .show();
+    }
+
+    /** The actions of a long press: edit, transfer, cancel the transfer, delete. */
+    private void showMenu(final Cheques.Cheque cheque) {
+        final boolean canTransfer = cheque.state == ChequeState.PENDING
+                || cheque.state == ChequeState.UNSET;
+        final boolean linked = ChequeLink.of(cheque.wsid, cheque.type, cheque.documentNo) != null;
+        final ArrayList<String> items = new ArrayList<String>();
+        final String edit = "تعديل الشيك";
+        final String move = cheque.isIncoming() ? "تحويل إلى مورد" : "تحويل إلى عميل";
+        final String undo = "إلغاء التحويل";
+        final String remove = "حذف الشيك";
+        items.add(edit);
+        if (canTransfer) {
+            items.add(move);
+        }
+        if (linked) {
+            items.add(undo);
+        }
+        items.add(remove);
+
+        new AlertDialog.Builder(this)
+                .setTitle("شيك رقم " + cheque.numberLabel() + "  •  "
+                        + Item.amount(cheque.amount) + " ج.م")
+                .setItems(items.toArray(new String[items.size()]),
+                        new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface dialog, int which) {
+                                String chosen = items.get(which);
+                                if (chosen.equals(edit)) {
+                                    openEdit(cheque);
+                                } else if (chosen.equals(remove)) {
+                                    confirmDelete(cheque);
+                                } else if (chosen.equals(undo)) {
+                                    confirmCancelTransfer(cheque);
+                                } else {
+                                    startTransfer(cheque);
+                                }
+                            }
+                        })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    /** Opens the customers or suppliers list for the account the cheque goes to. */
+    private void startTransfer(Cheques.Cheque cheque) {
+        transferring = cheque;
+        Class<?> picker = cheque.isIncoming()
+                ? SupplierPickerActivity.class : CustomerPickerActivity.class;
+        startActivityForResult(new Intent(this, picker), REQ_TRANSFER);
+    }
+
+    /**
+     * Explains the two movements before one cheque is endorsed to another
+     * account, because it changes two accounts at once.
+     */
+    private void confirmTransfer(final Cheques.Cheque cheque, final int code, final String name) {
+        final String target = cheque.isIncoming() ? "المورد" : "العميل";
+        final String source = cheque.isIncoming() ? "العميل" : "المورد";
+        String message = "تحويل الشيك رقم " + cheque.numberLabel() + " بمبلغ "
+                + Item.amount(cheque.amount) + " ج.م من حساب " + source + " «" + cheque.party
+                + "» إلى حساب " + target + " «" + name + "»؟\n\n"
+                + "سيُسجَّل شيك " + (cheque.isIncoming() ? "صادر على حساب المورد" : "وارد على حساب العميل")
+                + " بنفس المبلغ والتاريخ والرقم. حركة " + source
+                + " تبقى كما هي. هذا حسابان، والشيك واحد.";
+        new AlertDialog.Builder(this)
+                .setTitle("تحويل الشيك")
+                .setMessage(message)
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("تحويل", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        runTransfer(cheque, code);
+                    }
+                })
+                .show();
+    }
+
+    private void runTransfer(final Cheques.Cheque cheque, final int code) {
+        toast("جارٍ تحويل الشيك …");
+        new Thread(new Runnable() {
+            public void run() {
+                int saved = 0;
+                Throwable failure = null;
+                try {
+                    saved = ChequeBook.transfer(cheque.wsid, cheque.type,
+                            cheque.documentNo, code);
+                } catch (Throwable error) {
+                    failure = error;
+                }
+                final int document = saved;
+                final Throwable error = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error != null) {
+                            toast("لم يتم التحويل: " + ChequeBook.describe(error));
+                            return;
+                        }
+                        toast("تم التحويل — حركة رقم " + document + " على الحساب الآخر");
+                        reload();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void confirmCancelTransfer(final Cheques.Cheque cheque) {
+        new AlertDialog.Builder(this)
+                .setTitle("إلغاء التحويل")
+                .setMessage("إلغاء تحويل الشيك رقم " + cheque.numberLabel() + "؟\n"
+                        + "سيُحذف الشيك المقابل من الحساب الآخر، ويعود هذا الشيك «تحت التحصيل».")
+                .setNegativeButton("رجوع", null)
+                .setPositiveButton("إلغاء التحويل", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        runCancelTransfer(cheque);
+                    }
+                })
+                .show();
+    }
+
+    private void runCancelTransfer(final Cheques.Cheque cheque) {
+        toast("جارٍ إلغاء التحويل …");
+        new Thread(new Runnable() {
+            public void run() {
+                boolean done = false;
+                Throwable failure = null;
+                try {
+                    done = ChequeBook.cancelTransfer(cheque.wsid, cheque.type, cheque.documentNo);
+                } catch (Throwable error) {
+                    failure = error;
+                }
+                final boolean removed = done;
+                final Throwable error = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error != null) {
+                            toast("لم يتم الإلغاء: " + ChequeBook.describe(error));
+                            return;
+                        }
+                        toast(removed ? "تم إلغاء التحويل" : "لا توجد حركة مقابلة");
+                        reload();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void deleteCheque(final Cheques.Cheque cheque) {
+        toast("جارٍ حذف الشيك …");
+        new Thread(new Runnable() {
+            public void run() {
+                Throwable failure = null;
+                boolean removed = false;
+                int[] other = ChequeLink.of(cheque.wsid, cheque.type, cheque.documentNo);
+                try {
+                    removed = ChequeBook.delete(cheque.wsid, cheque.type, cheque.documentNo);
+                    if (removed) {
+                        ChequeState.clear(cheque.wsid, cheque.type, cheque.documentNo);
+                        ChequeLink.clear(cheque.wsid, cheque.type, cheque.documentNo);
+                    }
+                    if (removed && other != null) {
+                        ChequeBook.delete(other[0], other[1], other[2]);
+                        ChequeState.clear(other[0], other[1], other[2]);
+                        ChequeLink.clear(other[0], other[1], other[2]);
+                    }
+                } catch (Throwable error) {
+                    failure = error;
+                }
+                final boolean gone = removed;
+                final Throwable error = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (error != null) {
+                            toast("لم يتم الحذف: " + ChequeBook.describe(error));
+                            return;
+                        }
+                        if (!gone) {
+                            toast("الشيك لم يعد موجودًا");
+                        } else {
+                            toast("تم حذف الشيك رقم " + cheque.numberLabel());
+                        }
+                        reload();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FORM && resultCode == RESULT_OK) {
+            reload();
+            return;
+        }
+        if (requestCode == REQ_TRANSFER && resultCode == RESULT_OK && data != null
+                && transferring != null) {
+            boolean toSupplier = transferring.isIncoming();
+            int code = data.getIntExtra(toSupplier
+                    ? SupplierPickerActivity.EXTRA_CODE : CustomerPickerActivity.EXTRA_CODE, 0);
+            String name = data.getStringExtra(toSupplier
+                    ? SupplierPickerActivity.EXTRA_NAME : CustomerPickerActivity.EXTRA_NAME);
+            if (code > 0) {
+                confirmTransfer(transferring, code, name == null ? "" : name);
+            }
+        }
     }
 
     private View buildActions() {
@@ -334,6 +641,17 @@ public class ChequesActivity extends Activity {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
+    /** Tells the user where edit, transfer and delete live. */
+    private View buildHint() {
+        TextView hint = new TextView(this);
+        hint.setText("اضغط على الشيك لتعديله  •  زر \u22ee يفتح التحويل والحذف");
+        hint.setTextColor(Palette.MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        hint.setGravity(Gravity.CENTER_VERTICAL);
+        hint.setPadding(dp(16), dp(6), dp(16), 0);
+        return hint;
+    }
+
     private View buildSearchBar() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -361,10 +679,13 @@ public class ChequesActivity extends Activity {
     }
 
     private View buildFilters() {
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setClipToPadding(false);
-        scroll.setPadding(dp(12), 0, dp(12), dp(6));
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+
+        HorizontalScrollView directionScroll = new HorizontalScrollView(this);
+        directionScroll.setHorizontalScrollBarEnabled(false);
+        directionScroll.setClipToPadding(false);
+        directionScroll.setPadding(dp(12), 0, dp(12), dp(6));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -392,9 +713,61 @@ public class ChequesActivity extends Activity {
             row.addView(chip, chipParams);
             chips[i] = chip;
         }
-        scroll.addView(row);
+        directionScroll.addView(row);
+        wrap.addView(directionScroll);
+
+        HorizontalScrollView stateScroll = new HorizontalScrollView(this);
+        stateScroll.setHorizontalScrollBarEnabled(false);
+        stateScroll.setClipToPadding(false);
+        stateScroll.setPadding(dp(12), 0, dp(12), dp(6));
+
+        LinearLayout stateRow = new LinearLayout(this);
+        stateRow.setOrientation(LinearLayout.HORIZONTAL);
+        stateRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        for (int i = 0; i < STATE_LABELS.length; i++) {
+            final int index = i;
+            TextView chip = new TextView(this);
+            chip.setText(STATE_LABELS[i]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            chip.setTypeface(null, Typeface.BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(12), dp(7), dp(12), dp(7));
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    stateFilter = STATE_VALUES[index];
+                    styleStateChips();
+                    applyRows();
+                }
+            });
+            LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipParams.setMarginEnd(dp(7));
+            stateRow.addView(chip, chipParams);
+            stateChips[i] = chip;
+        }
+        stateScroll.addView(stateRow);
+        wrap.addView(stateScroll);
+
         styleChips();
-        return scroll;
+        styleStateChips();
+        return wrap;
+    }
+
+    private void styleStateChips() {
+        for (int i = 0; i < stateChips.length; i++) {
+            TextView chip = stateChips[i];
+            if (chip == null) {
+                continue;
+            }
+            boolean active = STATE_VALUES[i] == stateFilter;
+            chip.setTextColor(active ? Color.WHITE : Palette.MUTED);
+            chip.setBackground(active
+                    ? Palette.gradient(Palette.BLUE_INK, Palette.MAGENTA_DEEP,
+                    GradientDrawable.Orientation.LEFT_RIGHT, dp(13))
+                    : Palette.bordered(Palette.CARD, dp(13), Palette.LINE, dp(1)));
+        }
     }
 
     private void styleChips() {
@@ -424,17 +797,26 @@ public class ChequesActivity extends Activity {
         summary.setPadding(dp(12), dp(12), dp(12), dp(12));
         summary.setVisibility(View.GONE);
 
-        LinearLayout tiles = new LinearLayout(this);
-        tiles.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout firstRow = new LinearLayout(this);
+        firstRow.setOrientation(LinearLayout.HORIZONTAL);
 
         incomingValue = summaryValue(Palette.GREEN);
         outgoingValue = summaryValue(Palette.RED);
-        lateValue = summaryValue(Palette.MAGENTA_DEEP);
+        firstRow.addView(summaryTile("وارد من العملاء", incomingValue), weightParamsWithEnd());
+        firstRow.addView(summaryTile("صادر للموردين", outgoingValue), weightParams());
+        summary.addView(firstRow);
 
-        tiles.addView(summaryTile("إجمالي الوارد", incomingValue), weightParamsWithEnd());
-        tiles.addView(summaryTile("إجمالي الصادر", outgoingValue), weightParamsWithEnd());
-        tiles.addView(summaryTile("متأخرة", lateValue), weightParams());
-        summary.addView(tiles);
+        LinearLayout secondRow = new LinearLayout(this);
+        secondRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        pendingValue = summaryValue(Palette.MAGENTA_DEEP);
+        lateValue = summaryValue(Palette.BLUE_INK);
+        secondRow.addView(summaryTile("تحت التحصيل", pendingValue), weightParamsWithEnd());
+        secondRow.addView(summaryTile("متأخرة", lateValue), weightParams());
+        LinearLayout.LayoutParams secondParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secondParams.topMargin = dp(8);
+        summary.addView(secondRow, secondParams);
         return summary;
     }
 
@@ -589,8 +971,17 @@ public class ChequesActivity extends Activity {
         String term = searchBox == null ? "" : searchBox.getText().toString();
 
         if (portfolio != null) {
+            double pending = 0d;
+            int[] counts = new int[STATE_LABELS.length];
             for (Cheques.Cheque cheque : portfolio.cheques) {
-                if (!matchesFilter(cheque) || !cheque.matches(term)) {
+                int index = stateIndex(cheque.state);
+                if (index >= 0) {
+                    counts[index]++;
+                }
+                if (cheque.state == ChequeState.PENDING) {
+                    pending += cheque.amount;
+                }
+                if (!matchesFilter(cheque) || !matchesState(cheque) || !cheque.matches(term)) {
                     continue;
                 }
                 visible.add(cheque);
@@ -599,7 +990,10 @@ public class ChequesActivity extends Activity {
             summary.setVisibility(View.VISIBLE);
             incomingValue.setText(Item.amount(portfolio.incoming));
             outgoingValue.setText(Item.amount(portfolio.outgoing));
+            pendingValue.setText(Item.amount(pending));
             lateValue.setText(Item.amount(portfolio.late));
+
+            updateStateChipTexts(counts);
         } else {
             summary.setVisibility(View.GONE);
         }
@@ -619,12 +1013,18 @@ public class ChequesActivity extends Activity {
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.BLUE, dp(3)));
         } else if (portfolio != null) {
-            double total = 0d;
+            double in = 0d;
+            double out = 0d;
             for (Cheques.Cheque cheque : visible) {
-                total += cheque.amount;
+                if (cheque.isIncoming()) {
+                    in += cheque.amount;
+                } else {
+                    out += cheque.amount;
+                }
             }
-            status.setText(String.format(Locale.US, "%d شيك  •  الإجمالي %s ج.م",
-                    visible.size(), Item.amount(total)));
+            status.setText(String.format(Locale.US,
+                    "%d شيك  •  وارد %s  •  صادر %s ج.م",
+                    visible.size(), Item.amount(in), Item.amount(out)));
             status.setTextColor(Palette.MUTED);
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.GREEN, dp(3)));
@@ -646,6 +1046,33 @@ public class ChequesActivity extends Activity {
         }
     }
 
+    /** Where a state sits in STATE_VALUES, or after the "all" entry. */
+    private int stateIndex(int state) {
+        for (int i = 1; i < STATE_VALUES.length; i++) {
+            if (STATE_VALUES[i] == state) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The number of cheques in each state, written on the filter chips. */
+    private void updateStateChipTexts(int[] counts) {
+        for (int i = 0; i < stateChips.length; i++) {
+            TextView chip = stateChips[i];
+            if (chip == null) {
+                continue;
+            }
+            int count = i == 0 ? 0 : counts[i];
+            chip.setText(count > 0
+                    ? STATE_LABELS[i] + " " + count : STATE_LABELS[i]);
+        }
+    }
+
+    private boolean matchesState(Cheques.Cheque cheque) {
+        return stateFilter == STATE_ALL || cheque.state == stateFilter;
+    }
+
     private boolean matchesFilter(Cheques.Cheque cheque) {
         if (filter == FILTER_INCOMING) {
             return cheque.isIncoming();
@@ -659,30 +1086,36 @@ public class ChequesActivity extends Activity {
         return true;
     }
 
-    private int statusBackground(int status) {
-        if (status == Cheques.LATE) {
+    private int stateBackground(int state) {
+        if (state == ChequeState.COLLECTED) {
+            return Palette.GREEN_TINT;
+        }
+        if (state == ChequeState.RETURNED) {
             return Palette.RED_TINT;
         }
-        if (status == Cheques.SOON) {
+        if (state == ChequeState.TRANSFERRED) {
+            return Palette.BLUE_TINT;
+        }
+        if (state == ChequeState.PENDING) {
             return Palette.MAGENTA_TINT;
         }
-        if (status == Cheques.NO_DATE) {
-            return Palette.FIELD;
-        }
-        return Palette.GREEN_TINT;
+        return Palette.FIELD;
     }
 
-    private int statusColor(int status) {
-        if (status == Cheques.LATE) {
+    private int stateColor(int state) {
+        if (state == ChequeState.COLLECTED) {
+            return Palette.GREEN;
+        }
+        if (state == ChequeState.RETURNED) {
             return Palette.RED;
         }
-        if (status == Cheques.SOON) {
+        if (state == ChequeState.TRANSFERRED) {
+            return Palette.BLUE_INK;
+        }
+        if (state == ChequeState.PENDING) {
             return Palette.MAGENTA_DEEP;
         }
-        if (status == Cheques.NO_DATE) {
-            return Palette.MUTED;
-        }
-        return Palette.GREEN;
+        return Palette.MUTED;
     }
 
     private class ListAdapter extends BaseAdapter {
@@ -741,6 +1174,20 @@ public class ChequesActivity extends Activity {
                 amount.setTypeface(null, Typeface.BOLD);
                 top.addView(amount);
 
+                // A visible menu button, so edit, transfer and delete are easy to find.
+                TextView more = new TextView(ChequesActivity.this);
+                more.setId(7006);
+                more.setText("\u22ee");
+                more.setTextColor(Palette.MUTED);
+                more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                more.setTypeface(null, Typeface.BOLD);
+                more.setGravity(Gravity.CENTER);
+                more.setContentDescription("خيارات الشيك");
+                more.setBackground(Palette.solid(Palette.FIELD, dp(10)));
+                LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(dp(30), dp(30));
+                moreParams.setMarginStart(dp(8));
+                top.addView(more, moreParams);
+
                 TextView party = new TextView(ChequesActivity.this);
                 party.setId(7003);
                 party.setTextColor(Palette.TEXT);
@@ -797,11 +1244,32 @@ public class ChequesActivity extends Activity {
             if (cheque.orderTo.length() > 0) {
                 detail.append("  •  ").append(cheque.orderTo);
             }
+            if (cheque.isLate()) {
+                detail.append("  •  متأخر");
+            }
             meta.setText(detail.toString());
 
-            state.setText(cheque.statusLabel());
-            state.setTextColor(statusColor(cheque.status));
-            state.setBackground(Palette.solid(statusBackground(cheque.status), dp(9)));
+            state.setText(cheque.stateLabel());
+            state.setTextColor(stateColor(cheque.state));
+            state.setBackground(Palette.solid(stateBackground(cheque.state), dp(9)));
+
+            final Cheques.Cheque tapped = cheque;
+            holder.findViewById(7006).setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    showMenu(tapped);
+                }
+            });
+            holder.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    openEdit(tapped);
+                }
+            });
+            holder.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) {
+                    showMenu(tapped);
+                    return true;
+                }
+            });
             return holder;
         }
     }

@@ -35,8 +35,8 @@ DIST = os.path.join(HERE, "dist")
 APK_NAME = "items-lookup.apk"
 
 CONFIG = {
-    "version_code": 36,
-    "version_name": "2.25",
+    "version_code": 39,
+    "version_name": "2.28",
     "min_sdk": 21,
     "target_sdk": 33,
     "package": "com.micropos.qviewer",
@@ -238,9 +238,15 @@ def compile_dex(cfg):
          "-classpath", os.pathsep.join(jars), "-d", obj] + java_files, "javac")
 
     classes = glob.glob(os.path.join(obj, "**", "*.class"), recursive=True)
+    # Windows caps a command line at 32K, and the app now has more classes than
+    # that allows one by one, so d8 reads them from a jar instead.
+    class_jar = os.path.join(DIST, "classes.jar")
+    with zipfile.ZipFile(class_jar, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for path in classes:
+            bundle.write(path, os.path.relpath(path, obj).replace(os.sep, "/"))
     run(["java", "-Xmx1024M", "-cp", D8_JAR, "com.android.tools.r8.D8",
          "--min-api", str(cfg["min_sdk"]), "--release", "--lib", ANDROID_JAR,
-         "--output", dex_dir] + classes + jars, "d8")
+         "--output", dex_dir, class_jar] + jars, "d8")
     dex = os.path.join(dex_dir, "classes.dex")
     print("  dex: %d classes + %d jar(s) -> %d bytes"
           % (len(classes), len(jars), os.path.getsize(dex)))

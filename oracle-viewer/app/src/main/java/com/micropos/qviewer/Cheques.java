@@ -48,7 +48,13 @@ public final class Cheques {
     /** One cheque on the portfolio. */
     public static final class Cheque {
         public final int direction;
+        /** TRANS_TYPE of the row: 4 incoming, 5 outgoing. */
+        public final int type;
+        /** TRANS_WSID of the row; the document is number + type + box. */
+        public final int wsid;
         public final int documentNo;
+        /** CV_ID of the customer or supplier account. */
+        public final int partyCode;
         /** CHQNO, or 0 when the shop left it empty. */
         public final int number;
         /** The movement date. */
@@ -61,12 +67,17 @@ public final class Cheques {
         public final String orderTo;
         public final String notes;
         public final int status;
+        /** The state the shop tracks: under collection, collected, returned or transferred. */
+        public final int state;
 
-        Cheque(int direction, int documentNo, int number, Date date, Date dueDate,
-               double amount, String party, String bank, String orderTo,
-               String notes, int status) {
+        Cheque(int direction, int type, int wsid, int documentNo, int partyCode,
+               int number, Date date, Date dueDate, double amount, String party,
+               String bank, String orderTo, String notes, int status, int state) {
             this.direction = direction;
+            this.type = type;
+            this.wsid = wsid;
             this.documentNo = documentNo;
+            this.partyCode = partyCode;
             this.number = number;
             this.date = date;
             this.dueDate = dueDate;
@@ -76,6 +87,7 @@ public final class Cheques {
             this.orderTo = text(orderTo);
             this.notes = text(notes);
             this.status = status;
+            this.state = state;
         }
 
         public boolean isIncoming() {
@@ -86,6 +98,12 @@ public final class Cheques {
             return isIncoming() ? "وارد" : "صادر";
         }
 
+        /** "تحت التحصيل" / "محصل" / "مرتد" / "محول" / "غير محددة". */
+        public String stateLabel() {
+            return ChequeState.label(state);
+        }
+
+        /** The due-date label: how close the cheque is to its date. */
         public String statusLabel() {
             if (status == LATE) {
                 return "متأخر";
@@ -125,6 +143,7 @@ public final class Cheques {
                     || notes.toLowerCase(Locale.US).contains(needle)
                     || directionLabel().contains(needle)
                     || statusLabel().contains(needle)
+                    || stateLabel().contains(needle)
                     || String.valueOf(documentNo).contains(needle)
                     || Item.money(amount).contains(needle)
                     || (dueDate != null && dayOf(dueDate).contains(needle));
@@ -215,7 +234,8 @@ public final class Cheques {
         try {
             String owner = schema();
             PreparedStatement query = connection.prepareStatement(
-                    "SELECT t.TRANS_NO, t.TRANS_TYPE, t.TRANS_DATE, t.CV_TYPE,"
+                    "SELECT t.TRANS_NO, t.TRANS_TYPE, t.TRANS_WSID, t.TRANS_DATE, t.CV_TYPE,"
+                            + " NVL(t.CV_ID, 0) AS CV_ID,"
                             + " t.CHQNO, t.CHQDATE, t.CHQORDERTO, t.TRANS_NOTES,"
                             + " NVL(t.FINAL_NET, 0) AS NET, NVL(t.TRANS_TOT_ITEMS, 0) AS TOT,"
                             + " NVL((SELECT MAX(c.CV_NAME) FROM " + owner + ".CUSTOMERS_VENDORS c"
@@ -253,11 +273,14 @@ public final class Cheques {
                         }
                         Date due = rs.getTimestamp("CHQDATE");
                         int status = statusOf(due);
-                        Cheque cheque = new Cheque(direction, rs.getInt("TRANS_NO"),
-                                number, rs.getTimestamp("TRANS_DATE"), due, amount,
-                                rs.getString("CV_NAME"), rs.getString("BANK_NAME"),
-                                rs.getString("CHQORDERTO"), rs.getString("TRANS_NOTES"),
-                                status);
+                        int documentNo = rs.getInt("TRANS_NO");
+                        int wsid = rs.getInt("TRANS_WSID");
+                        Cheque cheque = new Cheque(direction, type, wsid, documentNo,
+                                rs.getInt("CV_ID"), number, rs.getTimestamp("TRANS_DATE"),
+                                due, amount, rs.getString("CV_NAME"),
+                                rs.getString("BANK_NAME"), rs.getString("CHQORDERTO"),
+                                rs.getString("TRANS_NOTES"), status,
+                                ChequeState.of(wsid, type, documentNo));
                         rows.add(cheque);
                         if (direction == INCOMING) {
                             incoming += amount;
