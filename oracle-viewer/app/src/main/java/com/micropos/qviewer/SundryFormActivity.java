@@ -48,16 +48,27 @@ import java.util.Locale;
  *
  * Saving writes one TRANSACTIONS row (see {@link SundryEntry}); the same
  * document number the POS will use next is shown and re-read after each save.
+ *
+ * The same form edits an existing movement when it is opened with
+ * {@link #EXTRA_DOCUMENT} and {@link #EXTRA_WSID}: it starts from the saved
+ * values and saves with {@link SundryEntry#update}.
  */
 public class SundryFormActivity extends Activity {
 
     /** {@link SundryEntry#TYPE_IN} or {@link SundryEntry#TYPE_OUT}. */
     static final String EXTRA_TYPE = "sundry_type";
+    /** Set to a movement's document number to open the form in edit mode. */
+    static final String EXTRA_DOCUMENT = "sundry_document";
+    /** The box that owns the movement being edited. */
+    static final String EXTRA_WSID = "sundry_wsid";
 
     private static final int REQ_PICK_PAID = 401;
     private static final int REQ_PICK_PARENT = 402;
 
     private int type = SundryEntry.TYPE_OUT;
+    /** 0 for a new movement; the document number when editing an existing one. */
+    private int editDocument;
+    private int editWsid = SundryEntry.WORKSTATION;
 
     private TextView documentView;
     private TextView dateView;
@@ -101,6 +112,11 @@ public class SundryFormActivity extends Activity {
         if (type != SundryEntry.TYPE_IN && type != SundryEntry.TYPE_OUT) {
             type = SundryEntry.TYPE_OUT;
         }
+        editDocument = getIntent().getIntExtra(EXTRA_DOCUMENT, 0);
+        editWsid = getIntent().getIntExtra(EXTRA_WSID, SundryEntry.WORKSTATION);
+        if (editWsid <= 0) {
+            editWsid = SundryEntry.WORKSTATION;
+        }
 
         DbConfig.init(this);
         View screen = buildScreen();
@@ -113,6 +129,10 @@ public class SundryFormActivity extends Activity {
 
     private boolean isIncoming() {
         return type == SundryEntry.TYPE_IN;
+    }
+
+    private boolean editMode() {
+        return editDocument > 0;
     }
 
     private int dp(float value) {
@@ -169,14 +189,21 @@ public class SundryFormActivity extends Activity {
         line.addView(titles, titlesParams);
 
         TextView title = new TextView(this);
-        title.setText(isIncoming() ? "وارد نثريات للخزينة" : "صرف نثريات من الخزينة");
+        if (editMode()) {
+            title.setText(isIncoming() ? "تعديل وارد نثريات" : "تعديل صرف نثريات");
+        } else {
+            title.setText(isIncoming() ? "وارد نثريات للخزينة" : "صرف نثريات من الخزينة");
+        }
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f);
         title.setTypeface(null, Typeface.BOLD);
         titles.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("إضافة حركة نثريات  •  السنة المالية " + DbConfig.active());
+        sub.setText(editMode()
+                ? "مستند رقم " + editDocument + " — عدّل البيانات ثم احفظ  •  السنة المالية "
+                + DbConfig.active()
+                : "إضافة حركة نثريات  •  السنة المالية " + DbConfig.active());
         sub.setMaxLines(1);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sub.setTextColor(Palette.WHITE_70);
@@ -552,7 +579,8 @@ public class SundryFormActivity extends Activity {
         footer.addView(statusRow);
 
         TextView saveButton = new TextView(this);
-        saveButton.setText(isIncoming() ? "حفظ وارد النثريات" : "حفظ صرف النثريات");
+        saveButton.setText(editMode() ? "حفظ التعديلات"
+                : (isIncoming() ? "حفظ وارد النثريات" : "حفظ صرف النثريات"));
         saveButton.setTextColor(Color.WHITE);
         saveButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         saveButton.setTypeface(null, Typeface.BOLD);
@@ -560,7 +588,8 @@ public class SundryFormActivity extends Activity {
         saveButton.setBackground(Palette.gradient(Palette.BLUE, Palette.MAGENTA,
                 GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
         saveButton.setClickable(true);
-        saveButton.setContentDescription(isIncoming() ? "حفظ وارد النثريات" : "حفظ صرف النثريات");
+        saveButton.setContentDescription(editMode() ? "حفظ تعديل حركة النثريات"
+                : (isIncoming() ? "حفظ وارد النثريات" : "حفظ صرف النثريات"));
         saveButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 save();
@@ -591,7 +620,7 @@ public class SundryFormActivity extends Activity {
         dialog.show();
     }
 
-    /** Reads the next document number, the codes and the employees from Oracle. */
+    /** Reads the document number or the edited movement, the codes and the employees. */
     private void loadForm() {
         loading = true;
         loadError = null;
@@ -602,17 +631,23 @@ public class SundryFormActivity extends Activity {
             public void run() {
                 List<SundryEntry.Code> loadedCodes = null;
                 List<CashierBox.Option> loadedEmployees = null;
+                SundryEntry.Entry loadedEntry = null;
                 int next = 0;
                 Throwable failure = null;
                 try {
                     loadedCodes = SundryEntry.codes();
                     loadedEmployees = CashierBox.employees();
-                    next = SundryEntry.nextDocumentNo(type);
+                    if (editMode()) {
+                        loadedEntry = SundryEntry.entry(type, editDocument, editWsid);
+                    } else {
+                        next = SundryEntry.nextDocumentNo(type);
+                    }
                 } catch (Throwable error) {
                     failure = error;
                 }
                 final List<SundryEntry.Code> codeRows = loadedCodes;
                 final List<CashierBox.Option> empRows = loadedEmployees;
+                final SundryEntry.Entry entry = loadedEntry;
                 final int number = next;
                 final Throwable error = failure;
                 runOnUiThread(new Runnable() {
@@ -624,11 +659,24 @@ public class SundryFormActivity extends Activity {
                             employees.clear();
                             employees.addAll(empRows);
                             bindEmployees();
-                            documentNo = number;
-                            documentView.setText(String.valueOf(documentNo));
                             loadError = null;
-                            resolveTypedCode(true);
-                            resolveTypedCode(false);
+                            if (editMode()) {
+                                if (entry == null) {
+                                    Toast.makeText(SundryFormActivity.this,
+                                            "الحركة رقم " + editDocument + " لم تعد موجودة",
+                                            Toast.LENGTH_LONG).show();
+                                    finish();
+                                    return;
+                                }
+                                documentNo = editDocument;
+                                documentView.setText(String.valueOf(documentNo));
+                                fill(entry);
+                            } else {
+                                documentNo = number;
+                                documentView.setText(String.valueOf(documentNo));
+                                resolveTypedCode(true);
+                                resolveTypedCode(false);
+                            }
                             setFormEnabled(true);
                         } else {
                             loadError = OracleSource.describeError(error);
@@ -638,6 +686,53 @@ public class SundryFormActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** Fills the form with the saved values of the movement being edited. */
+    private void fill(SundryEntry.Entry entry) {
+        date = entry.date == null ? CashierBox.startOfDay(new Date())
+                : CashierBox.startOfDay(entry.date);
+        dateView.setText(dateFormat.format(date));
+
+        int position = 0;
+        for (int i = 0; i < employees.size(); i++) {
+            if (employees.get(i).id == entry.employeeId) {
+                position = i + 1;
+                break;
+            }
+        }
+        if (employeeSpinner.getAdapter() != null
+                && position < employeeSpinner.getAdapter().getCount()) {
+            employeeSpinner.setSelection(position);
+        }
+
+        keepCode(entry.paidId, entry.paidName);
+        keepCode(entry.parentId, entry.parentName);
+
+        bindingPaid = true;
+        paidCodeBox.setText(entry.paidId > 0 ? String.valueOf(entry.paidId) : "");
+        bindingPaid = false;
+        bindingParent = true;
+        parentCodeBox.setText(entry.parentId > 0 ? String.valueOf(entry.parentId) : "");
+        bindingParent = false;
+
+        amountBox.setText(String.format(Locale.US, "%.2f", entry.amount));
+        notesBox.setText(entry.notes);
+        visaCheck.setChecked(entry.visaOther);
+        successView.setVisibility(View.GONE);
+        resolveTypedCode(true);
+        resolveTypedCode(false);
+    }
+
+    /**
+     * A stored code stays selectable even when PAIDOUT has no name for it or
+     * the code list no longer shows it, so the movement can be saved unchanged.
+     */
+    private void keepCode(int id, String name) {
+        if (id <= 0 || findCode(id) != null) {
+            return;
+        }
+        codes.add(new SundryEntry.Code(id, name));
     }
 
     private void bindEmployees() {
@@ -665,7 +760,8 @@ public class SundryFormActivity extends Activity {
 
     private void applyStatus() {
         if (saving) {
-            status.setText("جارٍ حفظ الحركة في قاعدة البيانات …");
+            status.setText(editMode() ? "جارٍ حفظ التعديل في قاعدة البيانات …"
+                    : "جارٍ حفظ الحركة في قاعدة البيانات …");
             status.setTextColor(Palette.BLUE);
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.BLUE, dp(3)));
@@ -676,10 +772,16 @@ public class SundryFormActivity extends Activity {
             statusDetail.setVisibility(View.VISIBLE);
             statusDot.setBackground(Palette.solid(Palette.RED, dp(3)));
         } else if (loading) {
-            status.setText("جارٍ تحميل رقم المستند والأكواد …");
+            status.setText(editMode() ? "جارٍ تحميل بيانات الحركة والأكواد …"
+                    : "جارٍ تحميل رقم المستند والأكواد …");
             status.setTextColor(Palette.MUTED);
             statusDetail.setVisibility(View.GONE);
             statusDot.setBackground(Palette.solid(Palette.BLUE, dp(3)));
+        } else if (editMode()) {
+            status.setText("مستند رقم " + documentNo + "  •  جاهز لتعديل البيانات");
+            status.setTextColor(Palette.MUTED);
+            statusDetail.setVisibility(View.GONE);
+            statusDot.setBackground(Palette.solid(Palette.GREEN, dp(3)));
         } else {
             status.setText("رقم المستند التالي " + documentNo + "  •  جاهز للحفظ");
             status.setTextColor(Palette.MUTED);
@@ -848,6 +950,9 @@ public class SundryFormActivity extends Activity {
         final Date paidOn = date;
         final boolean visaOther = visaCheck.isChecked();
         final int entryType = type;
+        final boolean editing = editMode();
+        final int editingDocument = editDocument;
+        final int editingWsid = editWsid;
 
         saving = true;
         if (successView != null) {
@@ -859,20 +964,28 @@ public class SundryFormActivity extends Activity {
             public void run() {
                 int document = 0;
                 Throwable failure = null;
+                boolean found = true;
                 try {
-                    document = SundryEntry.save(entryType, paidOn, employeeId, paidId, parentId,
-                            value, notes, visaOther);
+                    if (editing) {
+                        found = SundryEntry.update(entryType, editingDocument, editingWsid,
+                                paidOn, employeeId, paidId, parentId, value, notes, visaOther);
+                        document = editingDocument;
+                    } else {
+                        document = SundryEntry.save(entryType, paidOn, employeeId, paidId,
+                                parentId, value, notes, visaOther);
+                    }
                 } catch (Throwable error) {
                     failure = error;
                 }
                 final int saved = document;
                 final Throwable error = failure;
+                final boolean missing = !found;
                 runOnUiThread(new Runnable() {
                     public void run() {
                         saving = false;
                         if (error != null) {
                             applyStatus();
-                            status.setText("لم يتم حفظ الحركة");
+                            status.setText(editing ? "لم يتم حفظ التعديل" : "لم يتم حفظ الحركة");
                             status.setTextColor(Palette.TEXT);
                             statusDetail.setText(SundryEntry.describe(error));
                             statusDetail.setVisibility(View.VISIBLE);
@@ -880,6 +993,23 @@ public class SundryFormActivity extends Activity {
                             Toast.makeText(SundryFormActivity.this,
                                     "لم يتم الحفظ: " + SundryEntry.describe(error),
                                     Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (missing) {
+                            Toast.makeText(SundryFormActivity.this,
+                                    "الحركة لم تعد موجودة — حدّث القائمة",
+                                    Toast.LENGTH_LONG).show();
+                            finish();
+                            return;
+                        }
+                        if (editing) {
+                            Toast.makeText(SundryFormActivity.this,
+                                    "تم حفظ تعديل " + (entryType == SundryEntry.TYPE_IN
+                                            ? "وارد نثريات" : "صرف نثريات")
+                                            + " رقم " + saved + " بمبلغ " + Item.amount(value)
+                                            + " ج.م", Toast.LENGTH_LONG).show();
+                            setResult(RESULT_OK);
+                            finish();
                             return;
                         }
                         documentNo = saved + 1;

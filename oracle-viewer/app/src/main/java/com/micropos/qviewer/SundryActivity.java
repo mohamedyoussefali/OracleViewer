@@ -53,10 +53,13 @@ import java.util.Locale;
  *
  * Two buttons add a new movement: "+ وارد نثريات" and "+ صرف نثريات" open
  * {@link SundryFormActivity}, and the report reloads when the form returns.
+ * A third button opens {@link SundryRecordsActivity} to search, edit and
+ * delete saved نثريات movements; the report reloads when it returns.
  */
 public class SundryActivity extends Activity {
 
     private static final int REQ_FORM = 2401;
+    private static final int REQ_RECORDS = 2402;
 
     private TextView fromDateView;
     private TextView toDateView;
@@ -352,7 +355,34 @@ public class SundryActivity extends Activity {
         addRow.addView(addOut, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         card.addView(addRow);
+
+        Button records = recordsAction();
+        records.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                openRecords();
+            }
+        });
+        LinearLayout.LayoutParams recordsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+        recordsParams.topMargin = dp(6);
+        card.addView(records, recordsParams);
         return card;
+    }
+
+    private Button recordsAction() {
+        Button button = new Button(this);
+        button.setText("سجلات النثريات: بحث وتعديل وحذف");
+        button.setAllCaps(false);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        button.setTextColor(Palette.BLUE);
+        button.setTypeface(null, Typeface.BOLD);
+        button.setBackground(Palette.bordered(Palette.BLUE_TINT, dp(12), Palette.BLUE, dp(1)));
+        button.setPadding(dp(4), 0, dp(4), 0);
+        return button;
+    }
+
+    private void openRecords() {
+        startActivityForResult(new Intent(this, SundryRecordsActivity.class), REQ_RECORDS);
     }
 
     private Button addAction(String label, int color) {
@@ -376,7 +406,8 @@ public class SundryActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_FORM && resultCode == RESULT_OK) {
+        if ((requestCode == REQ_FORM || requestCode == REQ_RECORDS)
+                && resultCode == RESULT_OK) {
             runReport();
         }
     }
