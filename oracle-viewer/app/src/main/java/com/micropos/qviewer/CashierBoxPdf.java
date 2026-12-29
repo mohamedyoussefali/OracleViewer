@@ -402,9 +402,13 @@ final class CashierBoxPdf {
         right(canvas, money(report.incoming), columnRight(8), baseline, ink.text);
         right(canvas, money(report.discount), columnRight(9), baseline, ink.text);
 
+        // The net figure sits in the free space of the label columns, clear of
+        // the amount columns on the left.
         ink.set(9, true, WHITE);
-        left(canvas, "صافي الصندوق " + Item.amount(report.netBox) + " ج.م",
-                MARGIN + 8, baseline, ink.text);
+        float amountCols = COL_W[5] + COL_W[6] + COL_W[7] + COL_W[8] + COL_W[9];
+        left(canvas, fit(ink.text, "صافي الصندوق " + Item.amount(report.netBox) + " ج.م",
+                        CONTENT_W - amountCols - 100f),
+                MARGIN + amountCols + 8, baseline, ink.text);
     }
 
     private static void drawFooter(Canvas canvas, int page, int total, String year, Ink ink) {

@@ -440,6 +440,34 @@ public class HomeActivity extends Activity {
 
         card.addView(infoRow(Palette.BLUE_INK, "من تاريخ إلى تاريخ • من خزنة إلى خزنة • من موظف إلى موظف"));
 
+        View sundryDivider = new View(this);
+        sundryDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams sundryDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        sundryDividerParams.topMargin = dp(16);
+        card.addView(sundryDivider, sundryDividerParams);
+
+        TextView sundry = new TextView(this);
+        sundry.setText("وارد وصادر نثريات");
+        sundry.setTextColor(Color.WHITE);
+        sundry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        sundry.setTypeface(null, Typeface.BOLD);
+        sundry.setGravity(Gravity.CENTER);
+        sundry.setBackground(Palette.gradient(Palette.MAGENTA_DEEP, Palette.BLUE_INK,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        sundry.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        sundry.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, SundryActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams sundryParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        sundryParams.topMargin = dp(16);
+        card.addView(sundry, sundryParams);
+
+        card.addView(infoRow(Palette.BLUE_INK, "استعلام من تاريخ إلى تاريخ • من خزنة إلى خزنة • طباعة في صفحة واحدة"));
+
         return card;
     }
 

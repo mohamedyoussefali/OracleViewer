@@ -128,6 +128,11 @@ public final class CashierBox {
             return kind == SALE_RETURN;
         }
 
+        /** True for a miscellaneous income or expense row (نثريات). */
+        public boolean isOther() {
+            return kind == OTHER_IN || kind == OTHER_OUT;
+        }
+
         /** "بيع" / "مرتجع" / "وارد" / "منصرف". */
         public String badgeLabel() {
             if (kind == SALE) {
@@ -308,6 +313,21 @@ public final class CashierBox {
      */
     public static Report load(Date from, Date to, Option fromBox, Option toBox,
                               Option fromEmployee, Option toEmployee) throws Exception {
+        return load(from, to, fromBox, toBox, fromEmployee, toEmployee, "2, 3, 4, 5, 8, 9");
+    }
+
+    /**
+     * Reads only the miscellaneous income and expense movements (نثريات):
+     * type 8 (وارد نثريات) and type 9 (صرف نثريات), with the same filters and
+     * the same amount rules as the cashier's box report.
+     */
+    public static Report loadSundry(Date from, Date to, Option fromBox, Option toBox,
+                                    Option fromEmployee, Option toEmployee) throws Exception {
+        return load(from, to, fromBox, toBox, fromEmployee, toEmployee, "8, 9");
+    }
+
+    private static Report load(Date from, Date to, Option fromBox, Option toBox,
+                               Option fromEmployee, Option toEmployee, String types) throws Exception {
         Date start = startOfDay(from == null ? new Date() : from);
         Date end = startOfDay(to == null ? new Date() : to);
         if (start.after(end)) {
@@ -361,7 +381,7 @@ public final class CashierBox {
                     .append(" NVL((SELECT MAX(e.EMP_NAME) FROM ").append(owner).append(".EMPLOYEES e")
                     .append(" WHERE e.EMP_ID = t.EMP_ID), '') AS EMP_NAME")
                     .append(" FROM ").append(owner).append(".TRANSACTIONS t")
-                    .append(" WHERE t.TRANS_TYPE IN (2, 3, 4, 5, 8, 9)")
+                    .append(" WHERE t.TRANS_TYPE IN (").append(types).append(")")
                     .append(" AND t.TRANS_DATE >= ? AND t.TRANS_DATE < ? + 1")
                     .append(" AND t.TRANS_WSID >= ? AND t.TRANS_WSID <= ?")
                     .append(" AND NOT (t.CHQDATE IS NOT NULL OR NVL(t.CHQNO, 0) > 0")
