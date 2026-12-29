@@ -412,6 +412,34 @@ public class HomeActivity extends Activity {
 
         card.addView(infoRow(Palette.MAGENTA_DEEP, "شيكات واردة من العملاء • صادرة للموردين • تقارير PDF"));
 
+        View cashierDivider = new View(this);
+        cashierDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams cashierDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        cashierDividerParams.topMargin = dp(16);
+        card.addView(cashierDivider, cashierDividerParams);
+
+        TextView cashierBox = new TextView(this);
+        cashierBox.setText("صندوق الكاشير");
+        cashierBox.setTextColor(Color.WHITE);
+        cashierBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        cashierBox.setTypeface(null, Typeface.BOLD);
+        cashierBox.setGravity(Gravity.CENTER);
+        cashierBox.setBackground(Palette.gradient(Palette.BLUE_INK, Palette.MAGENTA_DEEP,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        cashierBox.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        cashierBox.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new Intent(HomeActivity.this, CashierBoxActivity.class));
+            }
+        });
+        LinearLayout.LayoutParams cashierParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        cashierParams.topMargin = dp(16);
+        card.addView(cashierBox, cashierParams);
+
+        card.addView(infoRow(Palette.BLUE_INK, "من تاريخ إلى تاريخ • من خزنة إلى خزنة • من موظف إلى موظف"));
+
         return card;
     }
 

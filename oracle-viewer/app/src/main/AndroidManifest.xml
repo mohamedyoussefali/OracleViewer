@@ -148,6 +148,12 @@
             android:screenOrientation="portrait" />
 
         <activity
+            android:name=".CashierBoxActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".CustomerPickerActivity"
             android:exported="false"
             android:screenOrientation="portrait"
