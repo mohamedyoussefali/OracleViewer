@@ -19,6 +19,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -467,6 +468,34 @@ public class HomeActivity extends Activity {
         card.addView(sundry, sundryParams);
 
         card.addView(infoRow(Palette.BLUE_INK, "استعلام من تاريخ إلى تاريخ • من خزنة إلى خزنة • طباعة في صفحة واحدة"));
+
+        View reportsDivider = new View(this);
+        reportsDivider.setBackgroundColor(Palette.LINE);
+        LinearLayout.LayoutParams reportsDividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        reportsDividerParams.topMargin = dp(16);
+        card.addView(reportsDivider, reportsDividerParams);
+
+        TextView reports = new TextView(this);
+        reports.setText("التقارير");
+        reports.setTextColor(Color.WHITE);
+        reports.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+        reports.setTypeface(null, Typeface.BOLD);
+        reports.setGravity(Gravity.CENTER);
+        reports.setBackground(Palette.gradient(Palette.BLUE_INK, Palette.MAGENTA_DEEP,
+                GradientDrawable.Orientation.LEFT_RIGHT, dp(14)));
+        reports.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        reports.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Toast.makeText(HomeActivity.this, "تحت الإنشاء", Toast.LENGTH_SHORT).show();
+            }
+        });
+        LinearLayout.LayoutParams reportsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        reportsParams.topMargin = dp(16);
+        card.addView(reports, reportsParams);
+
+        card.addView(infoRow(Palette.MAGENTA_DEEP, "قريبًا — تقارير متنوعة عن النشاط"));
 
         return card;
     }
