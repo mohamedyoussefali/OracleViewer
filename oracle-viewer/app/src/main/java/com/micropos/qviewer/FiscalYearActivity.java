@@ -30,7 +30,7 @@ import java.util.Locale;
  * Opened as the launcher it continues to {@link HomeActivity}; opened with
  * {@link #EXTRA_CHANGE} from the home screen it only returns the new choice.
  */
-public class FiscalYearActivity extends Activity implements Runnable {
+public class FiscalYearActivity extends Activity {
 
     /** Set when the screen is opened from Home to switch the active year. */
     public static final String EXTRA_CHANGE = "change_year";
@@ -67,9 +67,6 @@ public class FiscalYearActivity extends Activity implements Runnable {
         changeMode = getIntent().getBooleanExtra(EXTRA_CHANGE, false);
 
         setContentView(buildScreen());
-        // Run the updater on a background thread via reflection; D8 keeps the
-        // reflection calls when they live in a Runnable.run() entry point.
-        new Thread(this).start();
         load();
     }
 
@@ -248,6 +245,22 @@ public class FiscalYearActivity extends Activity implements Runnable {
         });
         bar.addView(refresh);
 
+        TextView checkUpdate = new TextView(this);
+        checkUpdate.setText("فحص التحديث");
+        checkUpdate.setTextColor(Palette.BLUE);
+        checkUpdate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        checkUpdate.setTypeface(null, Typeface.BOLD);
+        checkUpdate.setGravity(Gravity.CENTER);
+        checkUpdate.setPadding(0, dp(10), 0, 0);
+        checkUpdate.setClickable(true);
+        checkUpdate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                com.micropos.qviewer.update.UpdateManager.checkForUpdate(
+                        FiscalYearActivity.this, true);
+            }
+        });
+        bar.addView(checkUpdate);
+
         TextView connection = new TextView(this);
         connection.setText("بيانات الاتصال");
         connection.setTextColor(Palette.MUTED);
@@ -263,18 +276,6 @@ public class FiscalYearActivity extends Activity implements Runnable {
         bar.addView(connection);
 
         return bar;
-    }
-
-    @Override
-    public void run() {
-        try {
-            Class<?> updater = Class.forName("com.micropos.qviewer.update.UpdateManager");
-            java.lang.reflect.Method check = updater.getMethod("checkForUpdate",
-                    android.app.Activity.class, boolean.class);
-            check.invoke(null, this, Boolean.FALSE);
-        } catch (Throwable t) {
-            android.util.Log.w("AppUpdater", "reflection check failed: " + t);
-        }
     }
 
     private void load() {

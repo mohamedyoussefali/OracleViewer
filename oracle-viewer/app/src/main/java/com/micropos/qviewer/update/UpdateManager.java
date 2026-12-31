@@ -2,6 +2,7 @@ package com.micropos.qviewer.update;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Application;
 import android.app.DownloadManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -18,12 +19,15 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
+
+import com.micropos.qviewer.IntroActivity;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -32,6 +36,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.lang.ref.WeakReference;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,12 +51,22 @@ public final class UpdateManager {
             "https://api.github.com/repos/" + OWNER + "/" + REPO + "/releases/latest";
 
     private static final String PREFS = "updater_prefs";
-    private static final String KEY_LAST_CHECK = "last_check";
+    private static final String APK_NAME = "items-lookup.apk";
+    private static final String LATEST_URL =
+            "https://github.com/" + OWNER + "/" + REPO + "/releases/latest";
 
-    private static final long CHECK_INTERVAL_MS = 0L;
+    /** A foreground check runs at most this often; the first one always runs. */
+    private static final long FOREGROUND_INTERVAL_MS = 5L * 60L * 1000L;
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private static Context appContext;
+    private static WeakReference<Activity> currentActivity = new WeakReference<Activity>(null);
+    /** A newer release found while the intro was showing; shown on the next screen. */
+    private static Release pendingRelease;
+    private static long lastForegroundCheck;
+    private static boolean checking;
 
     private static long pendingDownloadId = -1L;
     private static File pendingApkFile = null;
@@ -65,31 +80,100 @@ public final class UpdateManager {
         String notes;
     }
 
+    /**
+     * Watches every screen of the app: each time the app comes to the
+     * foreground it checks GitHub for a newer release, and shows the update
+     * dialog on the screen that is in front when the answer arrives.
+     */
+    public static void attach(final Application app) {
+        appContext = app.getApplicationContext();
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityCreated(Activity activity, Bundle state) { }
+            @Override public void onActivityStarted(Activity activity) { }
+
+            @Override public void onActivityResumed(Activity activity) {
+                currentActivity = new WeakReference<Activity>(activity);
+                if (pendingRelease != null && !(activity instanceof IntroActivity)) {
+                    Release rel = pendingRelease;
+                    pendingRelease = null;
+                    showUpdateDialog(activity, rel, stripPrefix(rel.tag));
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastForegroundCheck >= FOREGROUND_INTERVAL_MS) {
+                    lastForegroundCheck = now;
+                    startCheck(false);
+                }
+            }
+
+            @Override public void onActivityPaused(Activity activity) {
+                Activity current = currentActivity.get();
+                if (current == activity) {
+                    currentActivity = new WeakReference<Activity>(null);
+                }
+            }
+
+            @Override public void onActivityStopped(Activity activity) { }
+            @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) { }
+            @Override public void onActivityDestroyed(Activity activity) { }
+        });
+    }
+
+    /** A check asked for from a screen; it always reports the result. */
     public static void checkForUpdate(final Activity activity, final boolean manual) {
-        final Context ctx = activity.getApplicationContext();
-        final SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-
-        if (!manual) {
-            long last = prefs.getLong(KEY_LAST_CHECK, 0L);
-            if (System.currentTimeMillis() - last < CHECK_INTERVAL_MS) return;
+        if (manual) {
+            Toast.makeText(activity, "جارٍ فحص التحديث…", Toast.LENGTH_SHORT).show();
         }
+        startCheck(manual);
+    }
 
+    private static void startCheck(final boolean manual) {
+        if (checking) return;
+        final Context ctx = appContext;
+        if (ctx == null) return;
+        checking = true;
         EXECUTOR.execute(new Runnable() {
             @Override public void run() {
+                Release found = null;
+                boolean reachable = false;
                 try {
                     Release rel = fetchLatestRelease();
-                    prefs.edit().putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply();
-                    if (rel == null) return;
-
-                    final String remote = stripPrefix(rel.tag);
-                    String current = currentVersionName(ctx);
-
-                    if (!isNewer(remote, current)) return;
-
-                    showUpdateDialog(activity, rel, remote);
+                    if (rel != null) {
+                        reachable = true;
+                        String remote = stripPrefix(rel.tag);
+                        String local = currentVersionName(ctx);
+                        if (isNewer(remote, local)) {
+                            found = rel;
+                        }
+                    }
                 } catch (Throwable t) {
                     Log.w(TAG, "update check failed: " + t);
+                } finally {
+                    checking = false;
                 }
+                final Release newer = found;
+                final boolean ok = reachable;
+                final String current = currentVersionName(ctx);
+                MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        Activity activity = currentActivity.get();
+                        boolean alive = activity != null && !activity.isFinishing()
+                                && (Build.VERSION.SDK_INT < 17 || !activity.isDestroyed());
+                        if (newer != null) {
+                            if (alive && !(activity instanceof IntroActivity)) {
+                                showUpdateDialog(activity, newer, stripPrefix(newer.tag));
+                            } else {
+                                pendingRelease = newer;
+                            }
+                            return;
+                        }
+                        if (manual && alive) {
+                            Toast.makeText(activity,
+                                    ok ? "أنت على أحدث إصدار (" + current + ")"
+                                       : "تعذر فحص التحديث — تحقق من الإنترنت",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
             }
         });
     }
@@ -216,6 +300,53 @@ public final class UpdateManager {
     }
 
     private static Release fetchLatestRelease() {
+        Release rel = fetchFromApi();
+        if (rel != null) return rel;
+        return fetchFromRedirect();
+    }
+
+    /**
+     * Reads the latest release without the API, so the 60 calls per hour
+     * limit that GitHub puts on one network address never hides an update.
+     */
+    private static Release fetchFromRedirect() {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(LATEST_URL).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("User-Agent", "AndroidApp-Updater");
+
+            int code = conn.getResponseCode();
+            if (code < 300 || code >= 400) return null;
+            String location = conn.getHeaderField("Location");
+            if (location == null) return null;
+            int tagAt = location.lastIndexOf("/tag/");
+            if (tagAt < 0) return null;
+            String tag = location.substring(tagAt + 5);
+            int cut = tag.indexOf('?');
+            if (cut >= 0) tag = tag.substring(0, cut);
+            cut = tag.indexOf('#');
+            if (cut >= 0) tag = tag.substring(0, cut);
+            tag = tag.trim();
+            if (tag.isEmpty()) return null;
+
+            Release rel = new Release();
+            rel.tag = tag;
+            rel.notes = "";
+            rel.apkUrl = "https://github.com/" + OWNER + "/" + REPO
+                    + "/releases/download/" + tag + "/" + APK_NAME;
+            return rel;
+        } catch (Throwable t) {
+            Log.w(TAG, "redirect lookup failed: " + t);
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static Release fetchFromApi() {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(API_URL).openConnection();
@@ -276,8 +407,11 @@ public final class UpdateManager {
                 if (activity.isFinishing()) return;
                 if (Build.VERSION.SDK_INT >= 17 && activity.isDestroyed()) return;
 
-                String msg = "الإصدار الجديد: " + remoteVersion
-                        + "\n\n" + (rel.notes == null ? "" : rel.notes.trim());
+                String notes = rel.notes == null ? "" : rel.notes.trim();
+                if (notes.isEmpty()) {
+                    notes = "اضغط «تحديث الآن» لتنزيل النسخة الجديدة وتثبيتها.";
+                }
+                String msg = "الإصدار الجديد: " + remoteVersion + "\n\n" + notes;
 
                 new AlertDialog.Builder(activity)
                         .setTitle("فيه تحديث جديد")
@@ -358,7 +492,11 @@ public final class UpdateManager {
     private static void registerReceiverOnce(Context ctx) {
         if (receiverRegistered) return;
         IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        ctx.registerReceiver(DOWNLOAD_RECEIVER, filter);
+        if (Build.VERSION.SDK_INT >= 33) {
+            ctx.registerReceiver(DOWNLOAD_RECEIVER, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            ctx.registerReceiver(DOWNLOAD_RECEIVER, filter);
+        }
         receiverRegistered = true;
     }
 

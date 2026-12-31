@@ -17,6 +17,7 @@ public final class QViewerApp extends Application {
     public void onCreate() {
         super.onCreate();
         context = getApplicationContext();
+        com.micropos.qviewer.update.UpdateManager.attach(this);
         registerActivityLifecycleCallbacks(new SupportOverlay());
     }
 }
