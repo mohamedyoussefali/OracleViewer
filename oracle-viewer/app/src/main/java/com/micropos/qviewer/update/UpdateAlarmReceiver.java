@@ -10,6 +10,8 @@ public final class UpdateAlarmReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         // Keep the next periodic check scheduled.
         UpdateScheduler.schedule(context);
+        // Also wait for internet: the check runs once the phone is online.
+        UpdateScheduler.scheduleNetworkCheck(context);
 
         final PendingResult pending = goAsync();
         new Thread(new Runnable() {

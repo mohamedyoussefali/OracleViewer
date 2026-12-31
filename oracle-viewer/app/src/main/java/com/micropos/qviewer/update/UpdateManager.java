@@ -17,6 +17,9 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -66,6 +69,7 @@ public final class UpdateManager {
     /** A newer release found while the intro was showing; shown on the next screen. */
     private static Release pendingRelease;
     private static long lastForegroundCheck;
+    private static long lastNetworkAvailable;
     private static boolean checking;
 
     private static long pendingDownloadId = -1L;
@@ -87,6 +91,8 @@ public final class UpdateManager {
      */
     public static void attach(final Application app) {
         appContext = app.getApplicationContext();
+        UpdateScheduler.scheduleNetworkCheck(app);
+        watchNetwork(app);
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity activity, Bundle state) { }
             @Override public void onActivityStarted(Activity activity) { }
@@ -116,6 +122,39 @@ public final class UpdateManager {
             @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) { }
             @Override public void onActivityDestroyed(Activity activity) { }
         });
+    }
+
+    /**
+     * When internet comes back while the app is running, check at once:
+     * a dialog if a screen is in front, a notification if it is not.
+     */
+    private static void watchNetwork(final Application app) {
+        try {
+            final ConnectivityManager cm = (ConnectivityManager)
+                    app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            cm.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastNetworkAvailable < 30000L) return;
+                    lastNetworkAvailable = now;
+                    if (currentActivity.get() != null) {
+                        startCheck(false);
+                    } else {
+                        EXECUTOR.execute(new Runnable() {
+                            @Override public void run() {
+                                checkInBackground(app);
+                            }
+                        });
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "network watcher failed: " + t);
+        }
     }
 
     /** A check asked for from a screen; it always reports the result. */

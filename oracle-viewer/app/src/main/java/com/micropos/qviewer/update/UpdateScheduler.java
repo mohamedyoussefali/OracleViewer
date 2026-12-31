@@ -2,13 +2,20 @@ package com.micropos.qviewer.update;
 
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.net.NetworkRequest;
 import android.os.Build;
 
 public final class UpdateScheduler {
 
     private static final long INTERVAL_MS = 12L * 60L * 60L * 1000L;
+    private static final int NETWORK_JOB_ID = 8802;
+    /** Delay before the same network job may run again. */
+    private static final long NETWORK_RECHECK_DELAY_MS = 30L * 60L * 1000L;
 
     private UpdateScheduler() { }
 
@@ -31,6 +38,36 @@ public final class UpdateScheduler {
                 am.set(AlarmManager.RTC_WAKEUP, trigger, pi);
             } catch (Throwable ignored) { }
         }
+    }
+
+    /**
+     * Asks the system to run a check as soon as the phone has internet,
+     * even when the app is closed or in the background.
+     */
+    public static void scheduleNetworkCheck(Context ctx) {
+        scheduleNetworkJob(ctx, 0L);
+    }
+
+    /** Same job, but it waits the recheck delay before running again. */
+    public static void scheduleNetworkRecheck(Context ctx) {
+        scheduleNetworkJob(ctx, NETWORK_RECHECK_DELAY_MS);
+    }
+
+    private static void scheduleNetworkJob(Context ctx, long minLatencyMs) {
+        JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js == null) return;
+        try {
+            JobInfo.Builder builder = new JobInfo.Builder(NETWORK_JOB_ID,
+                    new ComponentName(ctx, UpdateNetworkJobService.class))
+                    .setRequiredNetwork(new NetworkRequest.Builder()
+                            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            .build())
+                    .setPersisted(true);
+            if (minLatencyMs > 0L) {
+                builder.setMinimumLatency(minLatencyMs);
+            }
+            js.schedule(builder.build());
+        } catch (Throwable ignored) { }
     }
 
     public static void cancel(Context ctx) {

@@ -4,6 +4,7 @@
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
 
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -203,9 +204,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
                 <action android:name="com.micropos.qviewer.ACTION_UPDATE_CHECK" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name="com.micropos.qviewer.update.UpdateNetworkJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <activity
             android:name=".ConnectionActivity"
