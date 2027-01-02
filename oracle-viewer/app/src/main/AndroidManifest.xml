@@ -191,7 +191,7 @@
 
         <provider
             android:name="com.micropos.qviewer.update.UpdateFileProvider"
-            android:authorities="${applicationId}.fileprovider"
+            android:authorities="com.micropos.qviewer.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
