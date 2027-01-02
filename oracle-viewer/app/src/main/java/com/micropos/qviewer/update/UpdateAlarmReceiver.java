@@ -12,6 +12,8 @@ public final class UpdateAlarmReceiver extends BroadcastReceiver {
         UpdateScheduler.schedule(context);
         // Also wait for internet: the check runs once the phone is online.
         UpdateScheduler.scheduleNetworkCheck(context);
+        // Movement alerts also work after a reboot or an alarm.
+        com.micropos.qviewer.MovementAlert.scheduleNow(context);
 
         final PendingResult pending = goAsync();
         new Thread(new Runnable() {
