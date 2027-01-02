@@ -31,25 +31,36 @@ import java.sql.SQLException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Movement alerts: watches TRANSACTIONS for new rows (sales, sale returns,
- * purchases, purchase returns, cash receipts / payments, نثريات — every type
- * the POS or the app writes) and posts one notification per new movement.
+ * Movement alerts: watches TRANSACTIONS for every movement type the POS or
+ * the app writes and posts one notification per change:
+ *   - a new movement ("حركة جديدة"),
+ *   - an edit of a recent movement ("تعديل حركة"),
+ *   - a delete of a recent movement ("حذف حركة").
  *
- * Detection uses SEQFLAG, the schema-wide sequence the POS trigger fills on
+ * New movements use SEQFLAG, the schema-wide sequence the POS trigger fills on
  * every new TRANSACTIONS row. The first successful look at a connection and
  * fiscal year only remembers the current highest SEQFLAG, so old movements
  * never flood the phone; after that every higher value is one new movement
- * and is reported exactly once (the watermark and the seen keys are stored in
- * private preferences, per connection + year).
+ * and is reported exactly once.
+ *
+ * Edits and deletes are found by keeping a snapshot (key + values +
+ * fingerprint of header fields and item lines) of the most recent
+ * {@link #SNAPSHOT_SIZE} movements per connection + year. Each look compares
+ * the live rows with that snapshot: a missing row is a delete, a changed
+ * fingerprint is an edit. Rows that only left the window are dropped quietly.
+ * The snapshot is created silently on the first look, so nothing old is
+ * reported.
  *
  * When it runs:
  *   - while a screen is visible: every 15 seconds and at once when a screen
@@ -59,7 +70,8 @@ import java.util.concurrent.Executors;
  *     is reported as soon as the phone is online again.
  *
  * Tapping a notification opens {@link MovementDetailsActivity} for that
- * movement (type + document number + box).
+ * movement (type + document number + box); for a deleted movement the screen
+ * shows the last values known before the delete.
  */
 public final class MovementAlert {
 
@@ -69,11 +81,22 @@ public final class MovementAlert {
     private static final String CHANNEL_ID = "movement_alerts";
     private static final String PREFIX_LAST = "last:";
     private static final String PREFIX_KEYS = "seen:";
+    private static final String PREFIX_SNAP = "snap:";
+    private static final String KEY_NOTIF_NEXT = "notif_next";
 
     static final String EXTRA_OWNER = "mv_owner";
     static final String EXTRA_TYPE = "mv_type";
     static final String EXTRA_DOC = "mv_doc";
     static final String EXTRA_WSID = "mv_wsid";
+    static final String EXTRA_EVENT = "mv_event";
+    static final String EXTRA_NAME = "mv_name";
+    static final String EXTRA_DATE = "mv_date";
+    static final String EXTRA_AMOUNT = "mv_amount";
+    static final String EXTRA_NOTES = "mv_notes";
+
+    static final String EVENT_NEW = "new";
+    static final String EVENT_EDIT = "edit";
+    static final String EVENT_DELETE = "delete";
 
     private static final int JOB_ID = 8803;
     /** Wait before the closed-app job connects to Oracle again. */
@@ -83,6 +106,11 @@ public final class MovementAlert {
     private static final int NOTIFY_BASE = 20000;
     private static final int PAGE = 30;
     private static final int MAX_SEEN = 300;
+    /** How many of the newest movements are watched for edits and deletes. */
+    private static final int SNAPSHOT_SIZE = 80;
+    /** Printable separator: XML (SharedPreferences) rejects control characters. */
+    private static final char SEP = '\u241E';
+    private static final int SNAP_FIELDS = 20;
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -108,6 +136,100 @@ public final class MovementAlert {
         String party;
         Date date;
         double amount;
+    }
+
+    /**
+     * One movement as the snapshot remembers it: display values for the
+     * notification plus a fingerprint of every watched field for change
+     * detection.
+     */
+    private static final class Snapshot {
+        long seq;
+        int type;
+        int documentNo;
+        int wsid;
+        String typeName = "";
+        long dateMillis;
+        long amountCents;
+        String notes = "";
+        long cashCents;
+        long visaCents;
+        boolean posted;
+        String partyCode = "";
+        long empId;
+        long linesCount;
+        long linesTotalCents;
+        long linesUpCents;
+        long linesQtyMilli;
+        long linesDiscCents;
+        long linesNetCents;
+        String headerFingerprint = "";
+        String fingerprint = "";
+
+        String key() {
+            return type + ":" + documentNo + ":" + wsid;
+        }
+
+        double amount() {
+            return amountCents / 100.0;
+        }
+
+        String encode() {
+            StringBuilder b = new StringBuilder();
+            b.append(seq).append(SEP)
+                    .append(type).append(SEP)
+                    .append(documentNo).append(SEP)
+                    .append(wsid).append(SEP)
+                    .append(clean(typeName)).append(SEP)
+                    .append(dateMillis).append(SEP)
+                    .append(amountCents).append(SEP)
+                    .append(clean(notes)).append(SEP)
+                    .append(cashCents).append(SEP)
+                    .append(visaCents).append(SEP)
+                    .append(posted ? 1 : 0).append(SEP)
+                    .append(clean(partyCode)).append(SEP)
+                    .append(empId).append(SEP)
+                    .append(linesCount).append(SEP)
+                    .append(linesTotalCents).append(SEP)
+                    .append(linesUpCents).append(SEP)
+                    .append(linesQtyMilli).append(SEP)
+                    .append(linesDiscCents).append(SEP)
+                    .append(linesNetCents).append(SEP)
+                    .append(clean(fingerprint));
+            return b.toString();
+        }
+
+        static Snapshot decode(String raw) {
+            if (raw == null) return null;
+            String[] p = raw.split(String.valueOf(SEP), -1);
+            if (p.length < SNAP_FIELDS) return null;
+            try {
+                Snapshot s = new Snapshot();
+                s.seq = Long.parseLong(p[0]);
+                s.type = Integer.parseInt(p[1]);
+                s.documentNo = Integer.parseInt(p[2]);
+                s.wsid = Integer.parseInt(p[3]);
+                s.typeName = p[4];
+                s.dateMillis = Long.parseLong(p[5]);
+                s.amountCents = Long.parseLong(p[6]);
+                s.notes = p[7];
+                s.cashCents = Long.parseLong(p[8]);
+                s.visaCents = Long.parseLong(p[9]);
+                s.posted = "1".equals(p[10]);
+                s.partyCode = p[11];
+                s.empId = Long.parseLong(p[12]);
+                s.linesCount = Long.parseLong(p[13]);
+                s.linesTotalCents = Long.parseLong(p[14]);
+                s.linesUpCents = Long.parseLong(p[15]);
+                s.linesQtyMilli = Long.parseLong(p[16]);
+                s.linesDiscCents = Long.parseLong(p[17]);
+                s.linesNetCents = Long.parseLong(p[18]);
+                s.fingerprint = p[19];
+                return s;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
     }
 
     /** Called once from QViewerApp.onCreate. */
@@ -153,7 +275,7 @@ public final class MovementAlert {
 
     /**
      * While the app process is alive: when the phone gets internet again, look
-     * at once, so movements made while offline are reported right away.
+     * at once, so changes made while offline are reported right away.
      */
     private static void watchNetwork(Context app) {
         try {
@@ -241,8 +363,9 @@ public final class MovementAlert {
     }
 
     /**
-     * One look at TRANSACTIONS: baseline on the first run, then one
-     * notification for every row newer than the stored SEQFLAG watermark.
+     * One look at TRANSACTIONS: baseline on the first run, then a notification
+     * for every new movement (higher SEQFLAG), every edited movement and every
+     * deleted movement among the watched recent rows.
      */
     public static void runCheck(Context ctx) {
         synchronized (LOCK) {
@@ -256,22 +379,31 @@ public final class MovementAlert {
                 String scope = scopeKey(ctx, owner);
                 SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 String lastKey = PREFIX_LAST + scope;
+                String seenKey = PREFIX_KEYS + scope;
+                String snapKey = PREFIX_SNAP + scope;
 
                 connection = connect();
                 long maxSeq = readMaxSeq(connection, owner);
+                List<Snapshot> current = readSnapshot(connection, owner);
+                attachLines(connection, owner, current);
+
                 if (!prefs.contains(lastKey)) {
-                    prefs.edit().putLong(lastKey, maxSeq).apply();
-                    return;
-                }
-                long last = prefs.getLong(lastKey, 0L);
-                if (maxSeq <= last) {
+                    // First look at this connection and year: remember, do not notify.
+                    prefs.edit()
+                            .putLong(lastKey, maxSeq)
+                            .putStringSet(snapKey, encodeSnapshot(current))
+                            .apply();
                     return;
                 }
 
-                List<NewMovement> rows = readNew(connection, owner, last);
-                if (rows.isEmpty()) {
-                    prefs.edit().putLong(lastKey, maxSeq).apply();
-                    return;
+                long last = prefs.getLong(lastKey, 0L);
+                boolean hadSnapshot = prefs.contains(snapKey);
+                Map<String, Snapshot> before = hadSnapshot
+                        ? decodeSnapshot(prefs.getStringSet(snapKey, new HashSet<String>()))
+                        : new HashMap<String, Snapshot>();
+                Map<String, Snapshot> after = new HashMap<String, Snapshot>();
+                for (Snapshot s : current) {
+                    after.put(s.key(), s);
                 }
 
                 NotificationManager nm = (NotificationManager)
@@ -280,30 +412,96 @@ public final class MovementAlert {
                         && (Build.VERSION.SDK_INT < 24 || nm.areNotificationsEnabled());
 
                 Set<String> seen = new HashSet<String>(
-                        prefs.getStringSet(PREFIX_KEYS + scope, new HashSet<String>()));
+                        prefs.getStringSet(seenKey, new HashSet<String>()));
                 long newLast = last;
                 Set<String> fresh = new HashSet<String>();
-                for (NewMovement m : rows) {
-                    if (m.seq > newLast) {
-                        newLast = m.seq;
-                    }
-                    String key = m.type + ":" + m.documentNo + ":" + m.wsid + ":" + m.seq;
-                    fresh.add(key);
-                    if (seen.contains(key)) {
-                        continue;
-                    }
-                    seen.add(key);
-                    if (canNotify) {
-                        postNotification(ctx, nm, m);
+                boolean seenChanged = false;
+
+                // 1) New movements: SEQFLAG above the watermark.
+                if (maxSeq > last) {
+                    List<NewMovement> rows = readNew(connection, owner, last);
+                    if (rows.isEmpty()) {
+                        newLast = maxSeq;
+                    } else {
+                        for (NewMovement m : rows) {
+                            if (m.seq > newLast) {
+                                newLast = m.seq;
+                            }
+                            String key = m.type + ":" + m.documentNo + ":" + m.wsid + ":" + m.seq;
+                            fresh.add(key);
+                            if (seen.contains(key)) {
+                                continue;
+                            }
+                            // A known movement that got a new SEQFLAG is an edit, not a new one.
+                            Snapshot known = before.get(m.type + ":" + m.documentNo + ":" + m.wsid);
+                            if (known != null && known.seq != m.seq) {
+                                continue;
+                            }
+                            seen.add(key);
+                            seenChanged = true;
+                            if (canNotify) {
+                                postEvent(ctx, nm, prefs, EVENT_NEW, m.owner, m.type,
+                                        m.documentNo, m.wsid, m.typeName, m.date == null ? 0L : m.date.getTime(),
+                                        m.amount, m.notes, m.party, null);
+                            }
+                        }
                     }
                 }
                 if (seen.size() > MAX_SEEN) {
                     seen = fresh;
+                    seenChanged = true;
                 }
-                prefs.edit()
-                        .putLong(lastKey, newLast)
-                        .putStringSet(PREFIX_KEYS + scope, seen)
-                        .apply();
+
+                // 2) Edits and deletes: only after a snapshot already exists.
+                if (hadSnapshot) {
+                    long minSeq = Long.MAX_VALUE;
+                    for (Snapshot s : current) {
+                        if (s.seq < minSeq) {
+                            minSeq = s.seq;
+                        }
+                    }
+                    for (Snapshot old : before.values()) {
+                        if (after.containsKey(old.key())) {
+                            continue;
+                        }
+                        if (current.isEmpty() || old.seq < minSeq) {
+                            // Fell out of the watched window, not deleted.
+                            continue;
+                        }
+                        if (canNotify) {
+                            postEvent(ctx, nm, prefs, EVENT_DELETE, owner, old.type,
+                                    old.documentNo, old.wsid, old.typeName, old.dateMillis,
+                                    old.amount(), old.notes, "", null);
+                        }
+                    }
+                    for (Snapshot cur : current) {
+                        Snapshot old = before.get(cur.key());
+                        if (old == null) {
+                            continue;
+                        }
+                        if (cur.fingerprint.equals(old.fingerprint)) {
+                            continue;
+                        }
+                        List<String> changes = diffLabels(old, cur);
+                        if (canNotify) {
+                            postEvent(ctx, nm, prefs, EVENT_EDIT, owner, cur.type,
+                                    cur.documentNo, cur.wsid, cur.typeName, cur.dateMillis,
+                                    cur.amount(), cur.notes, "", changes);
+                        }
+                    }
+                }
+
+                SharedPreferences.Editor editor = prefs.edit();
+                if (newLast != last) {
+                    editor.putLong(lastKey, newLast);
+                }
+                if (seenChanged) {
+                    editor.putStringSet(seenKey, seen);
+                }
+                if (!hadSnapshot || !current.isEmpty()) {
+                    editor.putStringSet(snapKey, encodeSnapshot(current));
+                }
+                editor.apply();
             } catch (Throwable t) {
                 Log.w(TAG, "check failed: " + t);
             } finally {
@@ -393,23 +591,239 @@ public final class MovementAlert {
         }
     }
 
-    /** Posts one notification for one movement; a new movement gets a new one. */
-    private static void postNotification(Context ctx, NotificationManager nm, NewMovement m) {
+    /** The newest SNAPSHOT_SIZE movements by SEQFLAG, header fields only. */
+    private static List<Snapshot> readSnapshot(Connection connection, String owner)
+            throws SQLException {
+        PreparedStatement statement = connection.prepareStatement(
+                "SELECT * FROM ("
+                        + " SELECT t.SEQFLAG AS SEQ, t.TRANS_NO, t.TRANS_TYPE, t.TRANS_WSID,"
+                        + " t.TRANS_NAME, t.TRANS_DATE, t.TRANS_NOTES,"
+                        + " NVL(t.FINAL_NET, 0) AS FINAL_NET,"
+                        + " NVL(t.TRANS_NET_ITEMS, 0) AS NET_ITEMS,"
+                        + " NVL(t.TRANS_TOT_ITEMS, 0) AS TOT_ITEMS,"
+                        + " NVL(t.TRANS_DISC_VAL, 0) AS DISC_VAL,"
+                        + " NVL(t.CASH_PAYMENT, 0) AS CASH_PAYMENT,"
+                        + " NVL(t.VISA_PAYMENT, 0) AS VISA_PAYMENT,"
+                        + " NVL(t.POSTED, ' ') AS POSTED,"
+                        + " NVL(t.CV_ID, 0) AS CV_ID, NVL(t.CV_TYPE, 0) AS CV_TYPE,"
+                        + " NVL(t.EMP_ID, 0) AS EMP_ID,"
+                        + " NVL(t.WAR_ID, 0) AS WAR_ID, NVL(t.WAR_ID_TO, 0) AS WAR_ID_TO,"
+                        + " NVL(t.SALES_TYPE, 0) AS SALES_TYPE, t.CHQNO, t.CHQDATE"
+                        + " FROM " + owner + ".TRANSACTIONS t"
+                        + " WHERE t.SEQFLAG IS NOT NULL"
+                        + " ORDER BY t.SEQFLAG DESC"
+                        + ") WHERE ROWNUM <= " + SNAPSHOT_SIZE);
+        try {
+            ResultSet rs = statement.executeQuery();
+            List<Snapshot> rows = new ArrayList<Snapshot>();
+            try {
+                while (rs.next()) {
+                    Snapshot s = new Snapshot();
+                    s.seq = rs.getLong("SEQ");
+                    s.documentNo = rs.getInt("TRANS_NO");
+                    s.type = rs.getInt("TRANS_TYPE");
+                    s.wsid = rs.getInt("TRANS_WSID");
+                    String rawName = trim(rs.getString("TRANS_NAME"));
+                    s.typeName = MovementDetails.typeLabel(s.type, rawName);
+                    Date date = rs.getTimestamp("TRANS_DATE");
+                    s.dateMillis = date == null ? 0L : date.getTime();
+                    s.notes = trim(rs.getString("TRANS_NOTES"));
+                    double finalNet = rs.getDouble("FINAL_NET");
+                    double netItems = rs.getDouble("NET_ITEMS");
+                    double total = rs.getDouble("TOT_ITEMS");
+                    double net = Math.abs(finalNet) > 0.005 ? finalNet
+                            : (Math.abs(netItems) > 0.005 ? netItems : total);
+                    s.amountCents = cents(Math.abs(net));
+                    s.cashCents = cents(rs.getDouble("CASH_PAYMENT"));
+                    s.visaCents = cents(rs.getDouble("VISA_PAYMENT"));
+                    s.posted = "T".equalsIgnoreCase(trim(rs.getString("POSTED")));
+                    int cvId = rs.getInt("CV_ID");
+                    int cvType = rs.getInt("CV_TYPE");
+                    s.partyCode = cvType + ":" + cvId;
+                    s.empId = rs.getLong("EMP_ID");
+                    long chqDate = rs.getTimestamp("CHQDATE") == null ? 0L
+                            : rs.getTimestamp("CHQDATE").getTime();
+                    String chqNo = trim(rs.getString("CHQNO"));
+                    s.headerFingerprint = clean(rawName) + "|" + s.dateMillis + "|"
+                            + clean(s.notes) + "|" + cents(finalNet) + "|" + cents(netItems)
+                            + "|" + cents(total) + "|" + cents(rs.getDouble("DISC_VAL"))
+                            + "|" + s.cashCents + "|" + s.visaCents + "|" + (s.posted ? "T" : "F")
+                            + "|" + s.partyCode + "|" + s.empId + "|" + rs.getLong("WAR_ID")
+                            + "|" + rs.getLong("WAR_ID_TO") + "|" + rs.getLong("SALES_TYPE")
+                            + "|" + clean(chqNo) + "|" + chqDate;
+                    rows.add(s);
+                }
+            } finally {
+                rs.close();
+            }
+            return rows;
+        } finally {
+            statement.close();
+        }
+    }
+
+    /**
+     * Adds the item-line totals of the snapshot movements and completes each
+     * fingerprint, so an edit of the lines alone is seen even if the header
+     * totals were not touched.
+     */
+    private static void attachLines(Connection connection, String owner, List<Snapshot> rows)
+            throws SQLException {
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<String, Snapshot> byKey = new HashMap<String, Snapshot>();
+        Set<Integer> docNumbers = new HashSet<Integer>();
+        for (Snapshot s : rows) {
+            byKey.put(s.key(), s);
+            docNumbers.add(s.documentNo);
+        }
+        StringBuilder sql = new StringBuilder();
+        sql.append("SELECT TRANS_TYPE, TRANS_NO, TRA_DET_WSID, COUNT(*) AS CNT,")
+                .append(" SUM(NVL(TRA_DET_TOTALITEM, 0)) AS TOT,")
+                .append(" SUM(NVL(TRA_DET_UNIT_PRICE, 0)) AS UP,")
+                .append(" SUM(NVL(QTYIN_PUR, 0) + NVL(QTYOUT_SAL, 0) + NVL(QTYIN_RSAL, 0)")
+                .append(" + NVL(QTYOUT_RPUR, 0) + NVL(QTYIN, 0) + NVL(QTYOUT, 0)) AS QTY,")
+                .append(" SUM(NVL(TRA_DET_DISC_VAL, 0)) AS DISC,")
+                .append(" SUM(NVL(TRA_DET_NET_PRICE, 0)) AS NETP")
+                .append(" FROM ").append(owner).append(".TRANSACTION_DETAILS")
+                .append(" WHERE TRANS_NO IN (");
+        for (int i = 0; i < docNumbers.size(); i++) {
+            if (i > 0) sql.append(',');
+            sql.append('?');
+        }
+        sql.append(") GROUP BY TRANS_TYPE, TRANS_NO, TRA_DET_WSID");
+
+        PreparedStatement statement = connection.prepareStatement(sql.toString());
+        try {
+            int index = 1;
+            for (Integer no : docNumbers) {
+                statement.setInt(index++, no.intValue());
+            }
+            ResultSet rs = statement.executeQuery();
+            try {
+                while (rs.next()) {
+                    String key = rs.getInt("TRANS_TYPE") + ":" + rs.getInt("TRANS_NO")
+                            + ":" + rs.getInt("TRA_DET_WSID");
+                    Snapshot s = byKey.get(key);
+                    if (s == null) {
+                        continue;
+                    }
+                    s.linesCount = rs.getLong("CNT");
+                    s.linesTotalCents = cents(rs.getDouble("TOT"));
+                    s.linesUpCents = cents(rs.getDouble("UP"));
+                    s.linesQtyMilli = Math.round(rs.getDouble("QTY") * 1000.0);
+                    s.linesDiscCents = cents(rs.getDouble("DISC"));
+                    s.linesNetCents = cents(rs.getDouble("NETP"));
+                }
+            } finally {
+                rs.close();
+            }
+            for (Snapshot s : rows) {
+                s.fingerprint = s.headerFingerprint + "|L|" + s.linesCount + "|"
+                        + s.linesTotalCents + "|" + s.linesUpCents + "|" + s.linesQtyMilli
+                        + "|" + s.linesDiscCents + "|" + s.linesNetCents;
+            }
+        } finally {
+            statement.close();
+        }
+    }
+
+    private static Set<String> encodeSnapshot(List<Snapshot> rows) {
+        Set<String> out = new HashSet<String>();
+        for (Snapshot s : rows) {
+            out.add(s.encode());
+        }
+        return out;
+    }
+
+    private static Map<String, Snapshot> decodeSnapshot(Set<String> raw) {
+        Map<String, Snapshot> out = new HashMap<String, Snapshot>();
+        if (raw == null) {
+            return out;
+        }
+        for (String line : raw) {
+            Snapshot s = Snapshot.decode(line);
+            if (s != null) {
+                out.put(s.key(), s);
+            }
+        }
+        return out;
+    }
+
+    /** Human labels for what changed between two snapshots of one movement. */
+    private static List<String> diffLabels(Snapshot old, Snapshot cur) {
+        List<String> out = new ArrayList<String>();
+        if (!old.typeName.equals(cur.typeName)) {
+            out.add("النوع: من " + old.typeName + " إلى " + cur.typeName);
+        }
+        if (old.dateMillis != cur.dateMillis) {
+            out.add("التاريخ: من " + dateText(old.dateMillis) + " إلى " + dateText(cur.dateMillis));
+        }
+        if (old.amountCents != cur.amountCents) {
+            out.add("المبلغ: من " + moneyCents(old.amountCents) + " إلى " + moneyCents(cur.amountCents));
+        }
+        if (old.cashCents != cur.cashCents) {
+            out.add("نقدي: من " + moneyCents(old.cashCents) + " إلى " + moneyCents(cur.cashCents));
+        }
+        if (old.visaCents != cur.visaCents) {
+            out.add("فيزا: من " + moneyCents(old.visaCents) + " إلى " + moneyCents(cur.visaCents));
+        }
+        if (!old.notes.equals(cur.notes)) {
+            out.add("الملاحظات: من " + notesText(old.notes) + " إلى " + notesText(cur.notes));
+        }
+        if (old.posted != cur.posted) {
+            out.add("الحالة: " + (cur.posted ? "مرحّلة" : "غير مرحّلة"));
+        }
+        if (!old.partyCode.equals(cur.partyCode)) {
+            out.add("الطرف (العميل / المورد)");
+        }
+        if (old.empId != cur.empId) {
+            out.add("الموظف");
+        }
+        if (old.linesCount != cur.linesCount || old.linesTotalCents != cur.linesTotalCents
+                || old.linesUpCents != cur.linesUpCents || old.linesQtyMilli != cur.linesQtyMilli
+                || old.linesDiscCents != cur.linesDiscCents || old.linesNetCents != cur.linesNetCents) {
+            out.add("الأصناف (عدد الأصناف من " + old.linesCount + " إلى " + cur.linesCount
+                    + "، إجمالي الأصناف من " + moneyCents(old.linesTotalCents) + " إلى "
+                    + moneyCents(cur.linesTotalCents) + ")");
+        }
+        if (out.isEmpty() && !old.fingerprint.equals(cur.fingerprint)) {
+            out.add("بيانات الحركة");
+        }
+        return out;
+    }
+
+    /**
+     * Posts one notification for one change; every event gets a new id so a
+     * new, edited or deleted movement never overwrites another alert.
+     */
+    private static void postEvent(Context ctx, NotificationManager nm, SharedPreferences prefs,
+                                  String kind, String owner, int type, int documentNo, int wsid,
+                                  String typeName, long dateMillis, double amount, String notes,
+                                  String party, List<String> changes) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
                     "تنبيه الحركات", NotificationManager.IMPORTANCE_HIGH);
-            channel.setDescription("تنبيه عند عمل حركة جديدة: بيع، شراء، مرتجع، نقدية، نثريات");
+            channel.setDescription("تنبيه عند عمل حركة جديدة أو تعديل أو حذف حركة");
             channel.enableVibration(true);
             nm.createNotificationChannel(channel);
         }
 
-        int id = NOTIFY_BASE + (int) (Math.abs(m.seq) % 1000000L);
+        int counter = prefs.getInt(KEY_NOTIF_NEXT, 0);
+        int id = NOTIFY_BASE + (counter % 1000000);
+        prefs.edit().putInt(KEY_NOTIF_NEXT, (counter + 1) % 1000000).apply();
 
         Intent open = new Intent(ctx, MovementDetailsActivity.class);
-        open.putExtra(EXTRA_OWNER, m.owner);
-        open.putExtra(EXTRA_TYPE, m.type);
-        open.putExtra(EXTRA_DOC, m.documentNo);
-        open.putExtra(EXTRA_WSID, m.wsid);
+        open.putExtra(EXTRA_OWNER, owner);
+        open.putExtra(EXTRA_TYPE, type);
+        open.putExtra(EXTRA_DOC, documentNo);
+        open.putExtra(EXTRA_WSID, wsid);
+        open.putExtra(EXTRA_EVENT, kind);
+        open.putExtra(EXTRA_NAME, typeName);
+        open.putExtra(EXTRA_DATE, dateMillis);
+        open.putExtra(EXTRA_AMOUNT, amount);
+        open.putExtra(EXTRA_NOTES, notes);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) {
@@ -417,37 +831,59 @@ public final class MovementAlert {
         }
         PendingIntent pending = PendingIntent.getActivity(ctx, id, open, flags);
 
+        String title;
         StringBuilder text = new StringBuilder();
-        text.append("مستند رقم ").append(m.documentNo);
-        if (m.amount > 0.005) {
-            text.append("  •  ").append(Item.amount(m.amount)).append(" ج.م");
+        text.append("مستند رقم ").append(documentNo);
+        if (amount > 0.005) {
+            text.append("  •  ").append(Item.amount(amount)).append(" ج.م");
         }
-        if (m.party.length() > 0) {
-            text.append("  •  ").append(m.party);
+        if (EVENT_NEW.equals(kind)) {
+            title = "حركة جديدة: " + typeName;
+            if (party.length() > 0) {
+                text.append("  •  ").append(party);
+            }
+        } else if (EVENT_EDIT.equals(kind)) {
+            title = "تعديل حركة: " + typeName;
+            text.append("  •  تم تعديل: ").append(shortChanges(changes));
+        } else {
+            title = "حذف حركة: " + typeName;
+            text.append("  •  تم حذفها من الكاشير");
         }
 
         StringBuilder big = new StringBuilder();
-        big.append("النوع: ").append(m.typeName)
-                .append("\nرقم المستند: ").append(m.documentNo);
-        if (m.date != null) {
-            big.append("\nالتاريخ: ").append(new SimpleDateFormat("dd/MM/yyyy", Locale.US)
-                    .format(m.date));
+        if (EVENT_EDIT.equals(kind)) {
+            big.append("تم تعديل الحركة");
+            if (changes != null) {
+                for (String c : changes) {
+                    big.append("\n• ").append(c);
+                }
+            }
+            big.append("\n\n");
+        } else if (EVENT_DELETE.equals(kind)) {
+            big.append("تم حذف الحركة من الكاشير\n\n");
         }
-        if (m.amount > 0.005) {
-            big.append("\nالمبلغ: ").append(Item.amount(m.amount)).append(" ج.م");
+        big.append("النوع: ").append(typeName)
+                .append("\nرقم المستند: ").append(documentNo);
+        if (dateMillis > 0L) {
+            big.append("\nالتاريخ: ").append(dateText(dateMillis));
         }
-        if (m.party.length() > 0) {
-            big.append("\nالطرف: ").append(m.party);
+        if (amount > 0.005) {
+            big.append("\nالمبلغ: ").append(Item.amount(amount)).append(" ج.م");
         }
-        if (m.notes.length() > 0) {
-            big.append("\nملاحظات: ").append(m.notes);
+        if (EVENT_NEW.equals(kind) && party.length() > 0) {
+            big.append("\nالطرف: ").append(party);
         }
-        big.append("\nاضغط لعرض بيانات الحركة");
+        if (notes.length() > 0) {
+            big.append("\nملاحظات: ").append(notes);
+        }
+        big.append("\n").append(EVENT_DELETE.equals(kind)
+                ? "اضغط لعرض آخر بيانات معروفة"
+                : "اضغط لعرض بيانات الحركة");
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CHANNEL_ID)
                 : new Notification.Builder(ctx);
-        builder.setContentTitle("حركة جديدة: " + m.typeName)
+        builder.setContentTitle(title)
                 .setContentText(text.toString())
                 .setStyle(new Notification.BigTextStyle().bigText(big.toString()))
                 .setColor(Palette.BLUE)
@@ -482,6 +918,54 @@ public final class MovementAlert {
         } catch (Throwable t) {
             Log.w(TAG, "notify failed: " + t);
         }
+    }
+
+    /** "المبلغ، الملاحظات" for the collapsed line, at most two changes. */
+    private static String shortChanges(List<String> changes) {
+        if (changes == null || changes.isEmpty()) {
+            return "بيانات الحركة";
+        }
+        StringBuilder b = new StringBuilder();
+        int max = Math.min(2, changes.size());
+        for (int i = 0; i < max; i++) {
+            if (i > 0) b.append("، ");
+            String label = changes.get(i);
+            int cut = label.indexOf(':');
+            if (cut < 0) cut = label.indexOf('(');
+            b.append(cut > 0 ? label.substring(0, cut).trim() : clip(label, 24));
+        }
+        if (changes.size() > max) {
+            b.append(" وغيرها");
+        }
+        return b.toString();
+    }
+
+    private static long cents(double value) {
+        return Math.round(value * 100.0);
+    }
+
+    private static String moneyCents(long cents) {
+        return Item.amount(cents / 100.0) + " ج.م";
+    }
+
+    private static String dateText(long millis) {
+        if (millis <= 0L) return "—";
+        return new SimpleDateFormat("dd/MM/yyyy", Locale.US).format(new Date(millis));
+    }
+
+    private static String notesText(String notes) {
+        if (notes == null || notes.length() == 0) return "فارغة";
+        return "«" + clip(notes, 30) + "»";
+    }
+
+    private static String clip(String value, int max) {
+        if (value == null) return "";
+        if (value.length() <= max) return value;
+        return value.substring(0, max) + "…";
+    }
+
+    private static String clean(String value) {
+        return value == null ? "" : value.replace(SEP, ' ');
     }
 
     private static String trim(String value) {

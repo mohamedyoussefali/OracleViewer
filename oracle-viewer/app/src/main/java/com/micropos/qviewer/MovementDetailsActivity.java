@@ -42,6 +42,11 @@ public class MovementDetailsActivity extends Activity {
     private int type;
     private int documentNo;
     private int wsid;
+    private String event;
+    private String cachedName;
+    private long cachedDate;
+    private double cachedAmount;
+    private String cachedNotes;
 
     private final SimpleDateFormat dateFormat =
             new SimpleDateFormat("dd/MM/yyyy", Locale.US);
@@ -62,6 +67,13 @@ public class MovementDetailsActivity extends Activity {
         type = getIntent().getIntExtra(MovementAlert.EXTRA_TYPE, -1);
         documentNo = getIntent().getIntExtra(MovementAlert.EXTRA_DOC, 0);
         wsid = getIntent().getIntExtra(MovementAlert.EXTRA_WSID, 1);
+        event = getIntent().getStringExtra(MovementAlert.EXTRA_EVENT);
+        cachedName = getIntent().getStringExtra(MovementAlert.EXTRA_NAME);
+        if (cachedName == null) cachedName = "";
+        cachedDate = getIntent().getLongExtra(MovementAlert.EXTRA_DATE, 0L);
+        cachedAmount = getIntent().getDoubleExtra(MovementAlert.EXTRA_AMOUNT, 0.0);
+        cachedNotes = getIntent().getStringExtra(MovementAlert.EXTRA_NOTES);
+        if (cachedNotes == null) cachedNotes = "";
 
         setContentView(buildScreen());
         load();
@@ -285,6 +297,10 @@ public class MovementDetailsActivity extends Activity {
                             return;
                         }
                         if (movement == null) {
+                            if (MovementAlert.EVENT_DELETE.equals(event)) {
+                                showDeleted();
+                                return;
+                            }
                             status.setText("الحركة غير موجودة");
                             status.setTextColor(Palette.TEXT);
                             statusDetail.setText("ربما حُذفت الحركة من الكاشير بعد وصول التنبيه.");
@@ -300,7 +316,8 @@ public class MovementDetailsActivity extends Activity {
     }
 
     private void show(MovementDetails.Movement m) {
-        status.setText("نوع الحركة: " + m.typeName + "  •  مستند رقم " + m.documentNo);
+        status.setText("نوع الحركة: " + m.typeName + "  •  مستند رقم " + m.documentNo
+                + (MovementAlert.EVENT_EDIT.equals(event) ? "  •  معدّلة" : ""));
         status.setTextColor(Palette.MUTED);
         statusDetail.setVisibility(View.GONE);
         status.setVisibility(View.VISIBLE);
@@ -406,6 +423,43 @@ public class MovementDetailsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         itemsParams.topMargin = dp(12);
         content.addView(itemsCard, itemsParams);
+    }
+
+    /** A deleted movement: show the last values known before the delete. */
+    private void showDeleted() {
+        status.setText("الحركة محذوفة من قاعدة البيانات");
+        status.setTextColor(Palette.TEXT);
+        statusDetail.setText("هذه آخر بيانات معروفة عن الحركة قبل حذفها.");
+        statusDetail.setVisibility(View.VISIBLE);
+        status.setVisibility(View.VISIBLE);
+        statusDot.setBackground(Palette.solid(Palette.RED, dp(3)));
+
+        content.removeAllViews();
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Palette.bordered(Palette.CARD, dp(18), Palette.LINE, dp(1)));
+        card.setElevation(dp(2));
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+
+        TextView caption = new TextView(this);
+        caption.setText("بيانات الحركة قبل الحذف");
+        caption.setTextColor(Palette.MUTED);
+        caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        caption.setTypeface(null, Typeface.BOLD);
+        caption.setPadding(0, 0, 0, dp(10));
+        card.addView(caption);
+
+        card.addView(fieldRow("نوع الحركة", cachedName.length() > 0 ? cachedName : "—"));
+        card.addView(fieldRow("رقم المستند", String.valueOf(documentNo)));
+        card.addView(fieldRow("الخزنة", "خزنة " + wsid));
+        card.addView(fieldRow("التاريخ",
+                cachedDate > 0L ? dateFormat.format(new java.util.Date(cachedDate)) : "—"));
+        card.addView(fieldRow("المبلغ", Item.amount(cachedAmount) + " ج.م"));
+        card.addView(fieldRow("ملاحظات", cachedNotes.length() > 0 ? cachedNotes : "—"));
+
+        content.addView(card, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     /** Label on the right, value filling the rest of the line. */
