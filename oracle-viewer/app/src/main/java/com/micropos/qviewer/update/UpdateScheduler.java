@@ -7,8 +7,8 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.net.NetworkRequest;
 import android.os.Build;
+import android.util.Log;
 
 public final class UpdateScheduler {
 
@@ -59,15 +59,18 @@ public final class UpdateScheduler {
         try {
             JobInfo.Builder builder = new JobInfo.Builder(NETWORK_JOB_ID,
                     new ComponentName(ctx, UpdateNetworkJobService.class))
-                    .setRequiredNetwork(new NetworkRequest.Builder()
-                            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                            .build())
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true);
             if (minLatencyMs > 0L) {
                 builder.setMinimumLatency(minLatencyMs);
             }
-            js.schedule(builder.build());
-        } catch (Throwable ignored) { }
+            int result = js.schedule(builder.build());
+            if (result != JobScheduler.RESULT_SUCCESS) {
+                Log.w("AppUpdater", "network job not scheduled: " + result);
+            }
+        } catch (Throwable t) {
+            Log.w("AppUpdater", "network job failed: " + t);
+        }
     }
 
     public static void cancel(Context ctx) {

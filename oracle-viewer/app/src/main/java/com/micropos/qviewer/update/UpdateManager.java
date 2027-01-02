@@ -3,20 +3,16 @@ package com.micropos.qviewer.update;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
-import android.app.DownloadManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkRequest;
@@ -37,6 +33,8 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.lang.ref.WeakReference;
@@ -71,10 +69,6 @@ public final class UpdateManager {
     private static long lastForegroundCheck;
     private static long lastNetworkAvailable;
     private static boolean checking;
-
-    private static long pendingDownloadId = -1L;
-    private static File pendingApkFile = null;
-    private static boolean receiverRegistered = false;
 
     private UpdateManager() { }
 
@@ -351,7 +345,7 @@ public final class UpdateManager {
     private static Release fetchFromRedirect() {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(LATEST_URL).openConnection();
+            conn = UpdateTls.open(LATEST_URL);
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(20000);
@@ -388,7 +382,7 @@ public final class UpdateManager {
     private static Release fetchFromApi() {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(API_URL).openConnection();
+            conn = UpdateTls.open(API_URL);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(20000);
@@ -504,75 +498,62 @@ public final class UpdateManager {
             if (dir == null) return;
             if (!dir.exists()) dir.mkdirs();
 
-            File target = new File(dir, fileName);
+            final File target = new File(dir, fileName);
             if (target.exists()) target.delete();
-
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(rel.apkUrl));
-            req.setTitle("تحديث التطبيق");
-            req.setDescription("الإصدار " + remoteVersion);
-            req.setMimeType("application/vnd.android.package-archive");
-            req.setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, fileName);
-
-            DownloadManager dm = (DownloadManager) ctx.getSystemService(Context.DOWNLOAD_SERVICE);
-            pendingApkFile = target;
-            pendingDownloadId = dm.enqueue(req);
-
-            registerReceiverOnce(ctx);
 
             Toast.makeText(ctx, "بننزّل التحديث... هيفتح شاشة التثبيت لما يخلص",
                     Toast.LENGTH_LONG).show();
+            downloadApk(ctx, rel.apkUrl, target);
         } catch (Throwable t) {
             Log.w(TAG, "download failed to start: " + t);
         }
     }
 
-    private static void registerReceiverOnce(Context ctx) {
-        if (receiverRegistered) return;
-        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            ctx.registerReceiver(DOWNLOAD_RECEIVER, filter, Context.RECEIVER_EXPORTED);
-        } else {
-            ctx.registerReceiver(DOWNLOAD_RECEIVER, filter);
-        }
-        receiverRegistered = true;
-    }
-
-    private static final BroadcastReceiver DOWNLOAD_RECEIVER = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) {
-                return;
-            }
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-            if (id != pendingDownloadId) return;
-
-            DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
-            Cursor c = dm.query(new DownloadManager.Query().setFilterById(id));
-            if (c == null) return;
-            try {
-                if (!c.moveToFirst()) return;
-                int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                if (status != DownloadManager.STATUS_SUCCESSFUL) {
-                    Log.w(TAG, "download status = " + status);
-                    return;
-                }
-                File apk = pendingApkFile;
-                if (apk == null) {
-                    int idx = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI);
-                    if (idx >= 0) {
-                        String uriStr = c.getString(idx);
-                        if (uriStr != null) apk = new File(Uri.parse(uriStr).getPath());
+    /** Downloads the APK inside the app so old phones still trust the HTTPS chain. */
+    private static void downloadApk(final Context ctx, final String urlStr, final File target) {
+        EXECUTOR.execute(new Runnable() {
+            @Override public void run() {
+                HttpURLConnection conn = null;
+                InputStream in = null;
+                FileOutputStream out = null;
+                try {
+                    conn = UpdateTls.open(urlStr);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(60000);
+                    conn.setRequestProperty("User-Agent", "AndroidApp-Updater");
+                    int code = conn.getResponseCode();
+                    if (code != 200) {
+                        Log.w(TAG, "download HTTP " + code);
+                        return;
                     }
+                    in = conn.getInputStream();
+                    out = new FileOutputStream(target);
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    out.flush();
+                    final File apk = target;
+                    MAIN.post(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                installApk(ctx, apk);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "install failed: " + t);
+                            }
+                        }
+                    });
+                } catch (Throwable t) {
+                    Log.w(TAG, "download failed: " + t);
+                    if (target.exists()) target.delete();
+                } finally {
+                    try { if (out != null) out.close(); } catch (Throwable ignored) { }
+                    try { if (in != null) in.close(); } catch (Throwable ignored) { }
+                    if (conn != null) conn.disconnect();
                 }
-                installApk(context, apk);
-            } catch (Throwable t) {
-                Log.w(TAG, "download complete handling failed: " + t);
-            } finally {
-                c.close();
             }
-        }
-    };
+        });
+    }
 
     private static void installApk(Context ctx, File apk) {
         if (apk == null || !apk.exists() || apk.length() == 0L) {
