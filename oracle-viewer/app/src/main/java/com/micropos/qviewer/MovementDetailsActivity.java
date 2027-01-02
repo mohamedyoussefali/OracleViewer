@@ -74,6 +74,11 @@ public class MovementDetailsActivity extends Activity {
         cachedAmount = getIntent().getDoubleExtra(MovementAlert.EXTRA_AMOUNT, 0.0);
         cachedNotes = getIntent().getStringExtra(MovementAlert.EXTRA_NOTES);
         if (cachedNotes == null) cachedNotes = "";
+        int notifId = getIntent().getIntExtra(MovementAlert.EXTRA_NOTIF_ID, 0);
+        if (notifId > 0) {
+            // Opened from the notification: this alert is done and must not come back.
+            MovementAlert.markOpened(this, notifId);
+        }
 
         setContentView(buildScreen());
         load();

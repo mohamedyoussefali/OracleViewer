@@ -1,5 +1,6 @@
 package com.micropos.qviewer;
 
+import android.app.AlarmManager;
 import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -21,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
 import java.sql.Connection;
@@ -30,6 +32,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -83,6 +87,10 @@ public final class MovementAlert {
     private static final String PREFIX_KEYS = "seen:";
     private static final String PREFIX_SNAP = "snap:";
     private static final String KEY_NOTIF_NEXT = "notif_next";
+    /** Pending alerts (encoded), kept until the user taps each one. */
+    private static final String KEY_PENDING = "pending";
+    /** Ids of the pending alerts that are currently posted in the shade. */
+    private static final String KEY_SHOWN = "shown";
 
     static final String EXTRA_OWNER = "mv_owner";
     static final String EXTRA_TYPE = "mv_type";
@@ -93,6 +101,7 @@ public final class MovementAlert {
     static final String EXTRA_DATE = "mv_date";
     static final String EXTRA_AMOUNT = "mv_amount";
     static final String EXTRA_NOTES = "mv_notes";
+    static final String EXTRA_NOTIF_ID = "mv_notif_id";
 
     static final String EVENT_NEW = "new";
     static final String EVENT_EDIT = "edit";
@@ -100,17 +109,27 @@ public final class MovementAlert {
 
     private static final int JOB_ID = 8803;
     /** Wait before the closed-app job connects to Oracle again. */
-    private static final long RECHECK_MS = 5L * 60L * 1000L;
+    private static final long RECHECK_MS = 60L * 1000L;
+    /** Wake-up while the app is closed, even if the system delays the job. */
+    private static final long ALARM_INTERVAL_MS = 2L * 60L * 1000L;
     private static final long FOREGROUND_POLL_MS = 15000L;
     private static final long NETWORK_DEBOUNCE_MS = 20000L;
     private static final int NOTIFY_BASE = 20000;
-    private static final int PAGE = 30;
-    private static final int MAX_SEEN = 300;
+    /** Summary notification shown when more than MAX_VISIBLE alerts wait. */
+    private static final int NOTIFY_SUMMARY = NOTIFY_BASE - 1;
+    /** Android keeps at most 50 alerts per app; stay below it. */
+    private static final int MAX_VISIBLE = 40;
+    /** Oldest pending alerts are dropped beyond this many. */
+    private static final int MAX_PENDING = 500;
+    private static final int PAGE = 200;
+    private static final int MAX_SEEN = 600;
     /** How many of the newest movements are watched for edits and deletes. */
-    private static final int SNAPSHOT_SIZE = 80;
+    private static final int SNAPSHOT_SIZE = 300;
     /** Printable separator: XML (SharedPreferences) rejects control characters. */
     private static final char SEP = '\u241E';
+    private static final char LIST_SEP = '\u241F';
     private static final int SNAP_FIELDS = 20;
+    static final String ACTION_DISMISS = "com.micropos.qviewer.ACTION_MOVEMENT_DISMISS";
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -232,6 +251,89 @@ public final class MovementAlert {
         }
     }
 
+    /**
+     * One alert that stays pending in the notification bar until the user taps
+     * it. It is stored in SharedPreferences, so it survives the app closing,
+     * the phone losing internet, and a reboot.
+     */
+    private static final class PendingEvent {
+        int id;
+        String kind = "";
+        String owner = "";
+        int type;
+        int documentNo;
+        int wsid;
+        String typeName = "";
+        long dateMillis;
+        long amountCents;
+        String notes = "";
+        String party = "";
+        long createdAt;
+        List<String> changes = new ArrayList<String>();
+
+        String encode() {
+            StringBuilder b = new StringBuilder();
+            b.append(id).append(SEP)
+                    .append(clean(kind)).append(SEP)
+                    .append(clean(owner)).append(SEP)
+                    .append(type).append(SEP)
+                    .append(documentNo).append(SEP)
+                    .append(wsid).append(SEP)
+                    .append(clean(typeName)).append(SEP)
+                    .append(dateMillis).append(SEP)
+                    .append(amountCents).append(SEP)
+                    .append(clean(notes)).append(SEP)
+                    .append(clean(party)).append(SEP)
+                    .append(createdAt).append(SEP)
+                    .append(changesText());
+            return b.toString();
+        }
+
+        String changesText() {
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < changes.size(); i++) {
+                if (i > 0) b.append(LIST_SEP);
+                b.append(clean(changes.get(i)));
+            }
+            return b.toString();
+        }
+
+        static PendingEvent decode(String raw) {
+            if (raw == null) return null;
+            String[] p = raw.split(String.valueOf(SEP), -1);
+            if (p.length < 13) return null;
+            try {
+                PendingEvent e = new PendingEvent();
+                e.id = Integer.parseInt(p[0]);
+                e.kind = p[1];
+                e.owner = p[2];
+                e.type = Integer.parseInt(p[3]);
+                e.documentNo = Integer.parseInt(p[4]);
+                e.wsid = Integer.parseInt(p[5]);
+                e.typeName = p[6];
+                e.dateMillis = Long.parseLong(p[7]);
+                e.amountCents = Long.parseLong(p[8]);
+                e.notes = p[9];
+                e.party = p[10];
+                e.createdAt = Long.parseLong(p[11]);
+                if (p[12].length() > 0) {
+                    for (String c : p[12].split(String.valueOf(LIST_SEP), -1)) {
+                        if (c.length() > 0) e.changes.add(c);
+                    }
+                }
+                return e;
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+    }
+
+    private static final Comparator<PendingEvent> BY_ID = new Comparator<PendingEvent>() {
+        @Override public int compare(PendingEvent a, PendingEvent b) {
+            return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+        }
+    };
+
     /** Called once from QViewerApp.onCreate. */
     public static void attach(final Application app) {
         appContext = app.getApplicationContext();
@@ -242,6 +344,7 @@ public final class MovementAlert {
             attached = true;
         }
         scheduleNow(app);
+        scheduleAlarm(app);
         watchNetwork(app);
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(android.app.Activity a, Bundle state) { }
@@ -322,6 +425,30 @@ public final class MovementAlert {
     /** The closed-app job asks the system to run a check when internet is there. */
     public static void scheduleNow(Context ctx) {
         scheduleJob(ctx, 0L);
+    }
+
+    /** Periodic wake-up that keeps the closed-app check running on time. */
+    public static void scheduleAlarm(Context ctx) {
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent(ctx, MovementAlarmReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, intent, flags);
+            long trigger = System.currentTimeMillis() + ALARM_INTERVAL_MS;
+            if (Build.VERSION.SDK_INT >= 23) {
+                try {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi);
+                } catch (Throwable t) {
+                    am.set(AlarmManager.RTC_WAKEUP, trigger, pi);
+                }
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, trigger, pi);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "alarm failed: " + t);
+        }
     }
 
     /** Next background check, at least RECHECK_MS from now, once internet is there. */
@@ -408,14 +535,14 @@ public final class MovementAlert {
 
                 NotificationManager nm = (NotificationManager)
                         ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-                boolean canNotify = nm != null
-                        && (Build.VERSION.SDK_INT < 24 || nm.areNotificationsEnabled());
 
                 Set<String> seen = new HashSet<String>(
                         prefs.getStringSet(seenKey, new HashSet<String>()));
                 long newLast = last;
                 Set<String> fresh = new HashSet<String>();
                 boolean seenChanged = false;
+                List<PendingEvent> created = new ArrayList<PendingEvent>();
+                int nextCounter = prefs.getInt(KEY_NOTIF_NEXT, 0);
 
                 // 1) New movements: SEQFLAG above the watermark.
                 if (maxSeq > last) {
@@ -439,11 +566,12 @@ public final class MovementAlert {
                             }
                             seen.add(key);
                             seenChanged = true;
-                            if (canNotify) {
-                                postEvent(ctx, nm, prefs, EVENT_NEW, m.owner, m.type,
-                                        m.documentNo, m.wsid, m.typeName, m.date == null ? 0L : m.date.getTime(),
-                                        m.amount, m.notes, m.party, null);
-                            }
+                            int notifId = NOTIFY_BASE + (nextCounter % 1000000);
+                            nextCounter++;
+                            created.add(newEvent(notifId, EVENT_NEW, owner, m.type,
+                                    m.documentNo, m.wsid, m.typeName,
+                                    m.date == null ? 0L : m.date.getTime(),
+                                    m.amount, m.notes, m.party, null));
                         }
                     }
                 }
@@ -468,11 +596,11 @@ public final class MovementAlert {
                             // Fell out of the watched window, not deleted.
                             continue;
                         }
-                        if (canNotify) {
-                            postEvent(ctx, nm, prefs, EVENT_DELETE, owner, old.type,
-                                    old.documentNo, old.wsid, old.typeName, old.dateMillis,
-                                    old.amount(), old.notes, "", null);
-                        }
+                        int notifId = NOTIFY_BASE + (nextCounter % 1000000);
+                        nextCounter++;
+                        created.add(newEvent(notifId, EVENT_DELETE, owner, old.type,
+                                old.documentNo, old.wsid, old.typeName, old.dateMillis,
+                                old.amount(), old.notes, "", null));
                     }
                     for (Snapshot cur : current) {
                         Snapshot old = before.get(cur.key());
@@ -483,11 +611,11 @@ public final class MovementAlert {
                             continue;
                         }
                         List<String> changes = diffLabels(old, cur);
-                        if (canNotify) {
-                            postEvent(ctx, nm, prefs, EVENT_EDIT, owner, cur.type,
-                                    cur.documentNo, cur.wsid, cur.typeName, cur.dateMillis,
-                                    cur.amount(), cur.notes, "", changes);
-                        }
+                        int notifId = NOTIFY_BASE + (nextCounter % 1000000);
+                        nextCounter++;
+                        created.add(newEvent(notifId, EVENT_EDIT, owner, cur.type,
+                                cur.documentNo, cur.wsid, cur.typeName, cur.dateMillis,
+                                cur.amount(), cur.notes, "", changes));
                     }
                 }
 
@@ -501,7 +629,20 @@ public final class MovementAlert {
                 if (!hadSnapshot || !current.isEmpty()) {
                     editor.putStringSet(snapKey, encodeSnapshot(current));
                 }
+                if (!created.isEmpty()) {
+                    Set<String> pendingSet = new HashSet<String>(
+                            prefs.getStringSet(KEY_PENDING, new HashSet<String>()));
+                    for (PendingEvent ev : created) {
+                        pendingSet.add(ev.encode());
+                    }
+                    if (pendingSet.size() > MAX_PENDING) {
+                        pendingSet = trimPending(nm, pendingSet);
+                    }
+                    editor.putStringSet(KEY_PENDING, pendingSet);
+                    editor.putInt(KEY_NOTIF_NEXT, nextCounter % 1000000);
+                }
                 editor.apply();
+                dispatchPending(ctx, nm, prefs);
             } catch (Throwable t) {
                 Log.w(TAG, "check failed: " + t);
             } finally {
@@ -794,14 +935,290 @@ public final class MovementAlert {
         return out;
     }
 
+    private static PendingEvent newEvent(int id, String kind, String owner, int type,
+                                         int documentNo, int wsid, String typeName,
+                                         long dateMillis, double amount, String notes,
+                                         String party, List<String> changes) {
+        PendingEvent e = new PendingEvent();
+        e.id = id;
+        e.kind = kind == null ? "" : kind;
+        e.owner = owner == null ? "" : owner;
+        e.type = type;
+        e.documentNo = documentNo;
+        e.wsid = wsid;
+        e.typeName = typeName == null ? "" : typeName;
+        e.dateMillis = dateMillis;
+        e.amountCents = cents(amount);
+        e.notes = notes == null ? "" : notes;
+        e.party = party == null ? "" : party;
+        e.createdAt = System.currentTimeMillis();
+        if (changes != null) {
+            e.changes.addAll(changes);
+        }
+        return e;
+    }
+
+    /** Keeps the newest MAX_PENDING alerts and removes the oldest ones. */
+    private static Set<String> trimPending(NotificationManager nm, Set<String> raw) {
+        List<PendingEvent> all = new ArrayList<PendingEvent>();
+        for (String line : raw) {
+            PendingEvent e = PendingEvent.decode(line);
+            if (e != null) all.add(e);
+        }
+        Collections.sort(all, BY_ID);
+        Set<String> out = new HashSet<String>();
+        int drop = all.size() - MAX_PENDING;
+        for (int i = 0; i < all.size(); i++) {
+            if (i < drop) {
+                if (nm != null) {
+                    try {
+                        nm.cancel(all.get(i).id);
+                    } catch (Throwable ignored) { }
+                }
+                continue;
+            }
+            out.add(all.get(i).encode());
+        }
+        return out;
+    }
+
+    /** Shows every pending alert that fits (at most MAX_VISIBLE) plus an overflow summary. */
+    private static void dispatchPending(Context ctx, NotificationManager nm,
+                                        SharedPreferences prefs) {
+        if (nm == null) return;
+        if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return;
+        Set<String> pendingRaw = new HashSet<String>(
+                prefs.getStringSet(KEY_PENDING, new HashSet<String>()));
+        if (pendingRaw.isEmpty()) {
+            try {
+                nm.cancel(NOTIFY_SUMMARY);
+            } catch (Throwable ignored) { }
+            return;
+        }
+        List<PendingEvent> pending = new ArrayList<PendingEvent>();
+        for (String raw : pendingRaw) {
+            PendingEvent e = PendingEvent.decode(raw);
+            if (e != null) pending.add(e);
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+        Collections.sort(pending, BY_ID);
+
+        Set<Integer> active = null;
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                active = new HashSet<Integer>();
+                for (StatusBarNotification sbn : nm.getActiveNotifications()) {
+                    active.add(sbn.getId());
+                }
+            } catch (Throwable t) {
+                active = null;
+            }
+        }
+
+        Set<String> shown = new HashSet<String>(
+                prefs.getStringSet(KEY_SHOWN, new HashSet<String>()));
+        Set<String> pendingIds = new HashSet<String>();
+        for (PendingEvent e : pending) {
+            pendingIds.add(String.valueOf(e.id));
+        }
+        shown.retainAll(pendingIds);
+
+        Set<String> newShown = new HashSet<String>(shown);
+        int visible = 0;
+        if (active != null) {
+            for (Integer id : active) {
+                if (id >= NOTIFY_BASE && id < NOTIFY_BASE + 1000000) visible++;
+            }
+        } else {
+            for (PendingEvent e : pending) {
+                if (shown.contains(String.valueOf(e.id))) visible++;
+            }
+        }
+
+        List<PendingEvent> overflow = new ArrayList<PendingEvent>();
+        for (PendingEvent e : pending) {
+            String key = String.valueOf(e.id);
+            if (shown.contains(key) && (active == null || active.contains(e.id))) {
+                continue;
+            }
+            if (visible < MAX_VISIBLE) {
+                notifyEvent(ctx, nm, e);
+                newShown.add(key);
+                visible++;
+            } else {
+                overflow.add(e);
+            }
+        }
+
+        if (!newShown.equals(shown)) {
+            prefs.edit().putStringSet(KEY_SHOWN, newShown).apply();
+        }
+        if (overflow.isEmpty()) {
+            try {
+                nm.cancel(NOTIFY_SUMMARY);
+            } catch (Throwable ignored) { }
+        } else {
+            notifySummary(ctx, nm, overflow, pending.size());
+        }
+    }
+
+    /** The alert was tapped: remove it from the pending list so it never comes back. */
+    public static void markOpened(Context ctx, int notifId) {
+        forget(ctx, notifId);
+    }
+
+    /** The alert was swiped away: also remove it from the pending list. */
+    static void markDismissed(Context ctx, int notifId) {
+        forget(ctx, notifId);
+    }
+
+    private static void forget(Context ctx, int notifId) {
+        if (ctx == null || notifId < NOTIFY_BASE || notifId >= NOTIFY_BASE + 1000000) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            Set<String> pendingRaw = new HashSet<String>(
+                    prefs.getStringSet(KEY_PENDING, new HashSet<String>()));
+            Set<String> kept = new HashSet<String>();
+            boolean removed = false;
+            for (String raw : pendingRaw) {
+                PendingEvent e = PendingEvent.decode(raw);
+                if (e != null && e.id == notifId) {
+                    removed = true;
+                    continue;
+                }
+                kept.add(raw);
+            }
+            Set<String> shown = new HashSet<String>(
+                    prefs.getStringSet(KEY_SHOWN, new HashSet<String>()));
+            boolean shownRemoved = shown.remove(String.valueOf(notifId));
+            if (removed || shownRemoved) {
+                SharedPreferences.Editor editor = prefs.edit();
+                if (removed) editor.putStringSet(KEY_PENDING, kept);
+                if (shownRemoved) editor.putStringSet(KEY_SHOWN, shown);
+                editor.apply();
+            }
+            NotificationManager nm = (NotificationManager)
+                    ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(notifId);
+                dispatchPending(ctx, nm, prefs);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "forget failed: " + t);
+        }
+    }
+
+    private static String eventTitle(PendingEvent e) {
+        if (EVENT_NEW.equals(e.kind)) return "حركة جديدة: " + e.typeName;
+        if (EVENT_EDIT.equals(e.kind)) return "تعديل حركة: " + e.typeName;
+        return "حذف حركة: " + e.typeName;
+    }
+
+    private static PendingIntent dismissIntent(Context ctx, int id) {
+        Intent dismiss = new Intent(ctx, MovementDismissReceiver.class);
+        dismiss.setAction(ACTION_DISMISS);
+        dismiss.putExtra(EXTRA_NOTIF_ID, id);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return PendingIntent.getBroadcast(ctx, id, dismiss, flags);
+    }
+
+    /** One more alert than the shade can show: a summary with the waiting ones. */
+    private static void notifySummary(Context ctx, NotificationManager nm,
+                                      List<PendingEvent> overflow, int totalPending) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
+                    "تنبيه الحركات", NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("تنبيه عند عمل حركة جديدة أو تعديل أو حذف حركة");
+            channel.enableVibration(true);
+            nm.createNotificationChannel(channel);
+        }
+        PendingEvent next = overflow.get(0);
+        Intent open = buildOpenIntent(ctx, next);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pending = PendingIntent.getActivity(ctx, NOTIFY_SUMMARY, open, flags);
+
+        StringBuilder big = new StringBuilder();
+        int lines = Math.min(8, overflow.size());
+        for (int i = 0; i < lines; i++) {
+            PendingEvent e = overflow.get(i);
+            big.append("• ").append(eventTitle(e))
+                    .append("  •  مستند ").append(e.documentNo).append("\n");
+        }
+        if (overflow.size() > lines) {
+            big.append("و ").append(overflow.size() - lines).append(" تنبيه أخرى\n");
+        }
+        big.append("اضغط لعرض أحدث تنبيه معلق");
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(ctx, CHANNEL_ID)
+                : new Notification.Builder(ctx);
+        builder.setContentTitle("تنبيهات حركات معلقة (" + totalPending + ")")
+                .setContentText("يوجد " + overflow.size() + " تنبيه إضافي")
+                .setStyle(new Notification.BigTextStyle().bigText(big.toString()))
+                .setColor(Palette.BLUE)
+                .setCategory(Notification.CATEGORY_EVENT)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setContentIntent(pending);
+        applyIcon(ctx, builder);
+        if (Build.VERSION.SDK_INT >= 26) {
+            builder.setChannelId(CHANNEL_ID);
+        } else {
+            builder.setPriority(Notification.PRIORITY_DEFAULT);
+        }
+        try {
+            nm.notify(NOTIFY_SUMMARY, builder.build());
+        } catch (Throwable t) {
+            Log.w(TAG, "summary notify failed: " + t);
+        }
+    }
+
+    private static Intent buildOpenIntent(Context ctx, PendingEvent e) {
+        Intent open = new Intent(ctx, MovementDetailsActivity.class);
+        open.putExtra(EXTRA_OWNER, e.owner);
+        open.putExtra(EXTRA_TYPE, e.type);
+        open.putExtra(EXTRA_DOC, e.documentNo);
+        open.putExtra(EXTRA_WSID, e.wsid);
+        open.putExtra(EXTRA_EVENT, e.kind);
+        open.putExtra(EXTRA_NAME, e.typeName);
+        open.putExtra(EXTRA_DATE, e.dateMillis);
+        open.putExtra(EXTRA_AMOUNT, e.amountCents / 100.0);
+        open.putExtra(EXTRA_NOTES, e.notes);
+        open.putExtra(EXTRA_NOTIF_ID, e.id);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return open;
+    }
+
+    private static void applyIcon(Context ctx, Notification.Builder builder) {
+        int appIcon = ctx.getApplicationInfo().icon;
+        if (appIcon == 0) {
+            builder.setSmallIcon(android.R.drawable.stat_sys_warning);
+        } else {
+            builder.setSmallIcon(appIcon);
+            if (Build.VERSION.SDK_INT >= 23) {
+                builder.setLargeIcon(Icon.createWithResource(ctx, appIcon));
+            } else {
+                builder.setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), appIcon));
+            }
+        }
+    }
+
     /**
-     * Posts one notification for one change; every event gets a new id so a
-     * new, edited or deleted movement never overwrites another alert.
+     * Posts one pending alert; it keeps its own id, so it stays in the shade
+     * until the user taps or swipes it.
      */
-    private static void postEvent(Context ctx, NotificationManager nm, SharedPreferences prefs,
-                                  String kind, String owner, int type, int documentNo, int wsid,
-                                  String typeName, long dateMillis, double amount, String notes,
-                                  String party, List<String> changes) {
+    private static void notifyEvent(Context ctx, NotificationManager nm, PendingEvent e) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
                     "تنبيه الحركات", NotificationManager.IMPORTANCE_HIGH);
@@ -810,30 +1227,18 @@ public final class MovementAlert {
             nm.createNotificationChannel(channel);
         }
 
-        int counter = prefs.getInt(KEY_NOTIF_NEXT, 0);
-        int id = NOTIFY_BASE + (counter % 1000000);
-        prefs.edit().putInt(KEY_NOTIF_NEXT, (counter + 1) % 1000000).apply();
+        PendingIntent pending = PendingIntent.getActivity(ctx, e.id,
+                buildOpenIntent(ctx, e), pendingFlags());
 
-        Intent open = new Intent(ctx, MovementDetailsActivity.class);
-        open.putExtra(EXTRA_OWNER, owner);
-        open.putExtra(EXTRA_TYPE, type);
-        open.putExtra(EXTRA_DOC, documentNo);
-        open.putExtra(EXTRA_WSID, wsid);
-        open.putExtra(EXTRA_EVENT, kind);
-        open.putExtra(EXTRA_NAME, typeName);
-        open.putExtra(EXTRA_DATE, dateMillis);
-        open.putExtra(EXTRA_AMOUNT, amount);
-        open.putExtra(EXTRA_NOTES, notes);
-        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pending = PendingIntent.getActivity(ctx, id, open, flags);
-
+        String typeName = e.typeName;
+        double amount = e.amountCents / 100.0;
+        String notes = e.notes;
+        String party = e.party;
+        long dateMillis = e.dateMillis;
+        String kind = e.kind;
         String title;
         StringBuilder text = new StringBuilder();
-        text.append("مستند رقم ").append(documentNo);
+        text.append("مستند رقم ").append(e.documentNo);
         if (amount > 0.005) {
             text.append("  •  ").append(Item.amount(amount)).append(" ج.م");
         }
@@ -844,7 +1249,7 @@ public final class MovementAlert {
             }
         } else if (EVENT_EDIT.equals(kind)) {
             title = "تعديل حركة: " + typeName;
-            text.append("  •  تم تعديل: ").append(shortChanges(changes));
+            text.append("  •  تم تعديل: ").append(shortChanges(e.changes));
         } else {
             title = "حذف حركة: " + typeName;
             text.append("  •  تم حذفها من الكاشير");
@@ -853,17 +1258,15 @@ public final class MovementAlert {
         StringBuilder big = new StringBuilder();
         if (EVENT_EDIT.equals(kind)) {
             big.append("تم تعديل الحركة");
-            if (changes != null) {
-                for (String c : changes) {
-                    big.append("\n• ").append(c);
-                }
+            for (String c : e.changes) {
+                big.append("\n• ").append(c);
             }
             big.append("\n\n");
         } else if (EVENT_DELETE.equals(kind)) {
             big.append("تم حذف الحركة من الكاشير\n\n");
         }
         big.append("النوع: ").append(typeName)
-                .append("\nرقم المستند: ").append(documentNo);
+                .append("\nرقم المستند: ").append(e.documentNo);
         if (dateMillis > 0L) {
             big.append("\nالتاريخ: ").append(dateText(dateMillis));
         }
@@ -891,20 +1294,11 @@ public final class MovementAlert {
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(true)
-                .setWhen(System.currentTimeMillis())
-                .setContentIntent(pending);
+                .setWhen(e.createdAt > 0L ? e.createdAt : System.currentTimeMillis())
+                .setContentIntent(pending)
+                .setDeleteIntent(dismissIntent(ctx, e.id));
 
-        int appIcon = ctx.getApplicationInfo().icon;
-        if (appIcon == 0) {
-            builder.setSmallIcon(android.R.drawable.stat_sys_warning);
-        } else {
-            builder.setSmallIcon(appIcon);
-            if (Build.VERSION.SDK_INT >= 23) {
-                builder.setLargeIcon(Icon.createWithResource(ctx, appIcon));
-            } else {
-                builder.setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), appIcon));
-            }
-        }
+        applyIcon(ctx, builder);
 
         if (Build.VERSION.SDK_INT >= 26) {
             builder.setChannelId(CHANNEL_ID);
@@ -914,10 +1308,18 @@ public final class MovementAlert {
         }
 
         try {
-            nm.notify(id, builder.build());
+            nm.notify(e.id, builder.build());
         } catch (Throwable t) {
             Log.w(TAG, "notify failed: " + t);
         }
+    }
+
+    private static int pendingFlags() {
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        return flags;
     }
 
     /** "المبلغ، الملاحظات" for the collapsed line, at most two changes. */
@@ -965,7 +1367,7 @@ public final class MovementAlert {
     }
 
     private static String clean(String value) {
-        return value == null ? "" : value.replace(SEP, ' ');
+        return value == null ? "" : value.replace(SEP, ' ').replace(LIST_SEP, ' ');
     }
 
     private static String trim(String value) {
